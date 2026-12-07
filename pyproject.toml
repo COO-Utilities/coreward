@@ -7,6 +7,7 @@ name = "coreward"
 version = "0.1.0"
 description = "Place named threads, interrupts and L3 cache on shielded cores by mode"
 readme = "README.md"
+authors = [{ name = "Elijah Anakalea-Buckley" }]
 requires-python = ">=3.11"
 dependencies = []
 
