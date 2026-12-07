@@ -9,6 +9,61 @@ Standalone: no dependency on any instrument. An instrument installs its host con
 
 Status: complete and packaged; tested unprivileged on hispecfei. Root runs on hardware are next.
 
+## Quickstart
+
+You need Linux 6.6 or newer, Python 3.11 or newer, and root to install.
+
+**1. Shield cores at boot.** coreward checks isolation but does not create it. Add the cores to
+the kernel command line, for example `isolcpus=2-3`, and reboot.
+
+**2. Name the threads to place.** Names are what coreward matches, at most 15 bytes:
+
+- C or C++: `pthread_setname_np(pthread_self(), "cam:acq");`
+- Python 3.14 and newer: `threading.Thread(target=..., name="cam:acq")`
+
+**3. Write the host config**, `coreward.toml`:
+
+```toml
+schema_version = 1
+
+[host]
+name = "myhost"
+default_mode = "acquire"
+shielded = "2-3"              # isolated at boot, for example isolcpus=2-3
+housekeeping = "0-1,4-7"
+
+[modes.acquire]
+description = "Camera acquisition on its own core"
+
+[[modes.acquire.thread]]
+name = "cam:acq"              # the name the program gives its thread
+cpu = 2
+policy = "fifo"
+priority = 70
+```
+
+**4. Install, check and start**, from a clone of this repository:
+
+```
+sudo ./install.sh <operator group>                # who may switch modes, e.g. hispec-ops
+sudo install -m 0644 coreward.toml /etc/coreward/coreward.toml
+coreward check                                    # validate, no root needed
+sudo systemctl enable --now coreward
+```
+
+**5. Use it.** Start your program; its `cam:acq` thread moves to core 2 at fifo 70,
+typically within a millisecond of being named.
+
+```
+coreward status               # the active mode and everything it placed
+coreward verify               # exit 0 if the host matches the mode
+coreward mode released        # undo everything (members of the operator group)
+coreward mode acquire         # and back
+journalctl -u coreward -f     # placements, drift, warnings and errors
+```
+
+For interrupts, cache ways and more modes, see `example.toml` and [Config](#config).
+
 ## How it works
 
 - One daemon, `coreward run`, as a systemd unit: root, limited to `CAP_SYS_NICE` and
@@ -71,16 +126,8 @@ Prototypes written before coreward measured, in short:
 
 ## Install
 
-Needs Python 3.11 or newer and nothing else. As root, from this directory:
-
-```
-sudo ./install.sh <operator group>          # HISPEC: hispec-ops
-sudo install -m 0644 <host config> /etc/coreward/coreward.toml
-coreward check
-sudo systemctl enable --now coreward
-```
-
-`install.sh` installs the command as one file, `/usr/local/bin/coreward` (a Python zipapp, run in
+The commands are in the [Quickstart](#quickstart). `install.sh` needs nothing but Python 3.11 or
+newer, and installs the command as one file, `/usr/local/bin/coreward` (a Python zipapp, run in
 isolated mode), the unit `coreward.service`, and a drop-in giving the operator group write access
 to `/run/coreward`, so its members can run `coreward mode`. Shielded cores must already be
 isolated by boot parameters. To remove it:
