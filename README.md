@@ -4,10 +4,11 @@ Keeps timing-critical threads on shielded CPU cores with a fixed real-time prior
 interrupts away from those cores, and gives each placed core its own share of L3 cache. A host
 has named modes; exactly one is active.
 
-Standalone: no dependency on any instrument. An instrument installs its host config to
-`/etc/coreward/coreward.toml` and names its threads to match. HISPEC is the first user.
+An application only names its threads; the host config, `/etc/coreward/coreward.toml`, says
+where each named thread runs. No code changes beyond naming, and no dependency on coreward.
 
-Status: complete and packaged; tested unprivileged on hispecfei. Root runs on hardware are next.
+Status: early. Tested end to end without root; the parts that need root (real-time policies,
+interrupt routing, cache registers) are covered by tests but not yet run on hardware.
 
 ## Quickstart
 
@@ -45,7 +46,7 @@ priority = 70
 **4. Install, check and start**, from a clone of this repository:
 
 ```
-sudo ./install.sh <operator group>                # who may switch modes, e.g. hispec-ops
+sudo ./install.sh <operator group>                # the group allowed to switch modes
 sudo install -m 0644 coreward.toml /etc/coreward/coreward.toml
 coreward check                                    # validate, no root needed
 sudo systemctl enable --now coreward
@@ -113,16 +114,20 @@ used:
 - `cache_ways = { <core> = <ways> }`: each core gets a contiguous run from the top way down;
   class 0 keeps the rest, shared with the integrated GPU on CPUs that have one.
 
-## Step-0 findings
+## Hardware notes
 
-Prototypes written before coreward measured, in short:
-
-- Python places a renamed thread in p99 206 us on hispecfei (target: 1 ms); none missed.
-- Subscribing to kernel process events needs no capability on Linux 6.6+.
-- hispecfei's Archon NIC interrupts fire on shielded cores; they can be moved, and its queue
-  count belongs in the host's network config.
-- The CPU has no CAT flags; cache is programmed through MSRs (`0xC90+n`, `0xC8F`, `0x18B0`),
-  with at least 16 classes and 12 ways, none set after a reboot.
+- Placement: on a 14-core Intel host, 200 short-lived threads named 10 ms apart were all placed,
+  median 0.41 ms and p99 0.63 ms after naming. Renames that arrive during an audit wait for it
+  (about 20 ms for 500 threads).
+- Subscribing to the kernel's process events needs no capability on Linux 6.6 and newer.
+- Network drivers often spread their interrupts over every core, isolated ones included. Route
+  them with an `irq` rule; if the kernel manages them (`irq-managed`), limit the device's queues to
+  the housekeeping cores in the host's network config instead.
+- Cache is written through Intel's L3 allocation MSRs (`IA32_L3_QOS_MASK_n` at `0xC90+n`,
+  `IA32_PQR_ASSOC` at `0xC8F`), which also works on some CPUs that do not advertise CAT, plus the
+  integrated GPU's mask (`0x18B0`) where there is one. It needs root and the `msr` module.
+- `/proc` shows kernel thread names in full on recent kernels; user thread names are cut to 15
+  bytes, which is why rules with a `unit` are limited to 15.
 
 ## Install
 
@@ -156,5 +161,4 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 | `src/coreward/cli.py` | The command line |
 | `tests/` | pytest; `test_integration.py` places real threads end to end, without root |
 | `example.toml` | A complete example host config |
-| `docs/` | Design and requirements document |
 | `coreward.service`, `install.sh` | The systemd unit (root limited to two capabilities, sandboxed) and its installer |

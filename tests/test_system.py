@@ -46,7 +46,7 @@ PR_SET_NAME = 15
 
 def test_threads_are_read_with_name_unit_and_scheduling(fake_host: FakeHost) -> None:
     fake_host.process(500, "0::/system.slice/camera.service/payload\n")
-    fake_host.thread(500, 500, "camerad")
+    fake_host.thread(500, 500, "camera")
     fake_host.thread(500, 501, "cam:acq", cpus="2", policy=1, priority=70)
     fake_host.thread(500, 502, "odd (name) x", policy=3)
     fake_host.process(2, "0::/\n")
@@ -55,7 +55,7 @@ def test_threads_are_read_with_name_unit_and_scheduling(fake_host: FakeHost) -> 
     housekeeping = frozenset(range(6, 14))
     assert threads == [
         Thread(2, "kthreadd", None, True, frozenset(range(14)), Policy.OTHER, 0),
-        Thread(500, "camerad", "camera.service", False, housekeeping, Policy.OTHER, 0),
+        Thread(500, "camera", "camera.service", False, housekeeping, Policy.OTHER, 0),
         Thread(501, "cam:acq", "camera.service", False, frozenset({2}), Policy.FIFO, 70),
         Thread(502, "odd (name) x", "camera.service", False, housekeeping, Policy.OTHER, 0),
     ]
@@ -64,7 +64,7 @@ def test_threads_are_read_with_name_unit_and_scheduling(fake_host: FakeHost) -> 
 @pytest.mark.parametrize(
     ("cgroup", "unit"),
     [
-        ("0::/system.slice/hispec@hsfei_atcam.service\n", "hispec@hsfei_atcam.service"),
+        ("0::/system.slice/camera@left.service\n", "camera@left.service"),
         ("0::/user.slice/user-1000.slice/session-3.scope\n", "session-3.scope"),
         ("0::/system.slice\n", None),
         ("12:cpuset:/camera\n", None),
