@@ -1,39 +1,77 @@
-# coreward config for one host, installed to /etc/coreward/coreward.toml.
-# Shaped like a 14-core host with a 12-way L3 and one fast NIC; values are placeholders.
-schema_version = 1
+# A complete coreward host config, with every key explained.
+#
+# One file describes one host: what the machine is ([host]) and the ways it can be used
+# ([modes.<name>]). The instrument keeps it under version control and installs it to
+# /etc/coreward/coreward.toml. Check it any time, without root:  coreward check --config <file>
+#
+# The values describe an imagined 14-core host (cores 0-13) with a 12-way L3 cache and a fast
+# network card feeding a camera. Replace them with your own.
 
+schema_version = 1              # always 1 for this version of coreward
+
+
+# ---------------------------------------------------------------------------------------------
+# The host: which cores are which, and what the hardware has
+# ---------------------------------------------------------------------------------------------
 [host]
-name = "example"
+name = "example"                # any label; shown by status
+
+# The mode applied at every boot. Use "released" (built in, places nothing) until your modes
+# have been tested on the hardware.
 default_mode = "tracking"
-shielded = "1-5"        # must also be isolated by boot parameters; never core 0
+
+# Shielded cores run only what coreward places there. They must also be isolated by the kernel
+# (boot parameter isolcpus=1-5); coreward warns if they are not. Core 0 can never be shielded.
+shielded = "1-5"
+
+# Housekeeping cores run everything else, including coreward itself. No core can be both.
 housekeeping = "6-13"
-cache_ways = 12         # omit to leave the L3 cache alone
+
+# Number of ways in the L3 cache (see the CPU's data sheet). Omit it and coreward never
+# touches the cache.
+cache_ways = 12
+
+# How often, in seconds, coreward checks everything and puts back whatever drifted.
+# Optional; 2.0 is the default.
 audit_interval_s = 2.0
 
+# Interrupt aliases: a name of your choosing = a pattern over interrupt handler names, as the
+# last column of /proc/interrupts shows them. Modes route interrupts by alias, never by number,
+# because numbers change between boots.
 [host.interrupts]
-# Alias = glob over interrupt names in /proc/interrupts; modes route by alias, never by number
 camera_nic = "mlx5_comp*@pci:0000:02:00.1"
 
+
+# ---------------------------------------------------------------------------------------------
+# Mode "tracking": the normal way this host runs
+# ---------------------------------------------------------------------------------------------
 [modes.tracking]
 description = "Camera acquisition, tracking loop and mirror control on shielded cores"
-cache_ways = { 2 = 3, 3 = 2, 4 = 1 }   # per core; class 0 (and any iGPU) keeps the rest
 
+# Cache ways reserved per shielded core: core 2 gets 3 ways, core 3 gets 2, core 4 gets 1.
+# Everything else (class 0, and the integrated GPU if there is one) shares the other 6.
+# Omit cache_ways and this mode leaves the cache as it is.
+cache_ways = { 2 = 3, 3 = 2, 4 = 1 }
+
+# A thread rule. coreward finds threads by the name the program gives them; the first rule
+# that matches a thread wins.
 [[modes.tracking.thread]]
-name = "cam:acq"
-unit = "camera.service"
-cpu = 2
-policy = "fifo"
-priority = 70
-required = true         # long-lived: warn when it is missing
-# protect = true would refuse every mode switch while the thread is alive, so keep it for
-# short-lived threads such as a per-exposure pair
+name = "cam:acq"                # the thread's name, or a pattern (* ? [..]); at most 15 bytes
+unit = "camera.service"         # optional: only threads of this systemd service
+cpu = 2                         # optional: the one shielded core it runs on
+policy = "fifo"                 # fifo or rr (real-time), or other (normal)
+priority = 70                   # 1-99 for fifo and rr (higher runs first); 0 for other
+required = true                 # optional: warn while no thread matches (default false)
+# protect = true                # optional: refuse a switch away from this mode while the
+#                               # thread is alive (--force overrides). For short-lived threads
+#                               # only: on a thread that never exits it refuses every switch
 
 [[modes.tracking.thread]]
 name = "track:loop"
 cpu = 3
 policy = "fifo"
 priority = 60
-required = true         # should always exist: warn when it is missing
+required = true
 
 [[modes.tracking.thread]]
 name = "mirror:ctl"
@@ -41,17 +79,26 @@ cpu = 4
 policy = "fifo"
 priority = 50
 
-# Interrupt threads are named irq/<n>-<name>; kernel thread names may exceed 15 bytes.
-# No cpu: set priority only
+# Without cpu, a rule sets the policy and priority only. That suits kernel interrupt threads,
+# named irq/<number>-<handler>, which follow their interrupt's cores. Their names can be longer
+# than 15 bytes (up to 63), since kernel threads have no unit.
 [[modes.tracking.thread]]
 name = "irq/*-mlx5_comp*@pci:0000:02:00.1"
 policy = "fifo"
 priority = 40
 
+# An interrupt rule: route the camera card's interrupts to the housekeeping cores, away from
+# the shielded ones. name is an alias from [host.interrupts], or a pattern of its own.
 [[modes.tracking.irq]]
 name = "camera_nic"
 cpus = "6-13"
 
+
+# ---------------------------------------------------------------------------------------------
+# Mode "engineering": fewer rules, for bench work
+# ---------------------------------------------------------------------------------------------
+# Every mode is complete on its own; nothing is inherited from other modes. Switching here
+# gives back everything tracking placed that this mode does not cover.
 [modes.engineering]
 description = "Tracking loop only, for testing on the bench"
 
