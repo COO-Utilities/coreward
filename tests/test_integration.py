@@ -22,7 +22,7 @@ pytestmark = pytest.mark.integration
 
 THREADS = 100
 LIFETIME_S = 0.3  # longer than an audit here, which events wait behind
-GAP_S = 0.01  # as step 0 measured it
+GAP_S = 0.01  # between threads, as a program creating workers might
 
 
 def config(path: Path, core: int, others: list[int]) -> Path:

@@ -63,7 +63,7 @@ from coreward.system import (
 LOG: Final = logging.getLogger("coreward")
 Value = TypeVar("Value")
 EVENT_POLL_S: Final = 0.25  # longest wait before checking for a mode request
-SLOW_PLACEMENT_NS: Final = 1_000_000  # THR-05: placed within 1 ms of being named
+SLOW_PLACEMENT_NS: Final = 1_000_000  # warn when placed later than 1 ms after naming
 JOURNAL_PRIORITIES: Final = {
     logging.DEBUG: 7,
     logging.INFO: 6,

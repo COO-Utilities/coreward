@@ -111,7 +111,7 @@ class CoreClass:
 
 @dataclass(frozen=True)
 class CacheLayout:
-    """Way masks: class 0 (all other work and the iGPU) and one class per placed core."""
+    """Way masks: class 0 (all other work, and the iGPU if any) and one class per placed core."""
 
     others: int
     cores: tuple[CoreClass, ...]
@@ -383,8 +383,8 @@ def _cache_problems(mode: Mode, host: Host) -> list[str]:
 def cache_layout(mode: Mode, total_ways: int) -> CacheLayout:
     """Pack each core's ways into a contiguous run, from the top way down, in core order.
 
-    Class 0 keeps the low ways and the iGPU shares them, so neither touches a placed core's
-    ways. The iGPU mask is written explicitly because its BIOS value cannot be assumed.
+    Class 0 keeps the low ways, and an integrated GPU shares them, so neither touches a placed
+    core's ways. Where there is an iGPU its mask is written too, since its BIOS value varies.
     """
     classes = []
     top = total_ways

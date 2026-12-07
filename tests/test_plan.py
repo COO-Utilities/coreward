@@ -249,6 +249,19 @@ def test_cache_writes_only_the_registers_that_differ() -> None:
     assert change.found.startswith("core 2 class 0, core 3 class 0")
 
 
+def test_cpu_without_an_igpu_gets_no_igpu_write() -> None:
+    found = MappingProxyType(
+        {
+            key: value
+            for key, value in reset_cache().items()
+            if key.kind is not RegisterKind.IGPU_MASK
+        }
+    )
+    (change,) = run(cache=found).changes
+    assert isinstance(change, CacheChange)
+    assert Register(RegisterKind.IGPU_MASK) not in change.writes
+
+
 def test_held_cache_that_changed_is_drift() -> None:
     target = run(cache=reset_cache()).held.cache
     assert target is not None
@@ -316,6 +329,11 @@ def test_drift_counts_only_the_window_and_each_item_alone() -> None:
     assert counter.record("b", now=1.0) == 1
     assert counter.record("a", now=DRIFT_WINDOW_S - 1) == 2
     assert counter.record("a", now=DRIFT_WINDOW_S + 0.5) == 2
+
+
+def test_readme_lists_every_code() -> None:
+    readme = (EXAMPLE.parent / "README.md").read_text(encoding="utf-8")
+    assert [code for code in Code if f"| `{code}` |" not in readme] == []
 
 
 @pytest.mark.parametrize("level", list(Level))

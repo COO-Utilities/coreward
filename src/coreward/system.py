@@ -7,6 +7,7 @@ cache registers can be read without privilege.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
@@ -313,19 +314,24 @@ def read_irqs(root: Path = ROOT) -> list[Irq]:
 
 
 def read_cache(read_msr: MsrReader, cores: Iterable[int], classes: int) -> Registers | None:
-    """Read the cache registers, or return None if they cannot be read (no root, no msr module)."""
+    """Read the cache registers, or return None if they cannot be read (no root, no msr module).
+
+    The iGPU mask is included only on CPUs that have one (integrated graphics).
+    """
     try:
         values = {
             Register(RegisterKind.WAY_MASK, clos): read_msr(0, WAY_MASK_MSR + clos)
             for clos in range(classes)
         }
-        values[Register(RegisterKind.IGPU_MASK)] = read_msr(0, IGPU_MASK_MSR)
         values |= {
             Register(RegisterKind.CORE_CLASS, core): read_msr(core, CORE_CLASS_MSR) >> 32
             for core in cores
         }
     except OSError:
         return None
+    # Reading a register the CPU lacks fails, which here just means there is no iGPU
+    with contextlib.suppress(OSError):
+        values[Register(RegisterKind.IGPU_MASK)] = read_msr(0, IGPU_MASK_MSR)
     return MappingProxyType(values)
 
 

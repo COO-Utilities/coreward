@@ -76,7 +76,7 @@ def tracking_host(host: FakeHost) -> FakeHost:
     """Fill a fake host so that it matches the example's tracking mode, cache aside."""
     host.isolate("1-5")
     host.process(500)
-    host.thread(500, 500, "camerad")
+    host.thread(500, 500, "camera")
     host.thread(500, 501, "cam:acq", cpus="2", policy=1, priority=70)
     host.process(600, "0::/system.slice/tracking.service\n")
     host.thread(600, 601, "track:loop", cpus="3", policy=1, priority=60)

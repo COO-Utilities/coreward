@@ -124,7 +124,7 @@ def test_schema_version_and_bad_files(write_config: ConfigWriter) -> None:
         (thread(policy="other", priority=5), "priority must be 0 for policy other"),
         (thread("sixteen_bytes_ab", unit="a.service"), "longer than 15 bytes"),
         (thread("irq/" + "x" * 60), "longer than 63 bytes"),
-        ('[[modes.test.irq]]\nname = "archon"\ncpus = "6"\n', "not an interrupt alias"),
+        ('[[modes.test.irq]]\nname = "camera"\ncpus = "6"\n', "not an interrupt alias"),
         ('[[modes.test.irq]]\nname = "nic"\ncpus = "14-15"\n', "cpus 14-15 are neither"),
         ("cache_ways = { 7 = 2 }\n", "cache_ways core 7 is not shielded"),
         ("cache_ways = { 2 = 0 }\n", "cache_ways core 2 must have at least 1 way"),

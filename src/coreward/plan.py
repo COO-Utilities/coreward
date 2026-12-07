@@ -386,20 +386,20 @@ def _plan_cache(
         message = "cannot read the registers (needs root and the msr module)"
         return Step(problems=(Problem(Level.WARNING, Code.CACHE_UNAVAILABLE, CACHE_ITEM, message),))
     cores = [register.index for register in found if register.kind is RegisterKind.CORE_CLASS]
-    target = _cache_registers(cache_layout(mode, host.cache_ways), cores)
+    igpu = Register(RegisterKind.IGPU_MASK) in found
+    target = _cache_registers(cache_layout(mode, host.cache_ways), cores, igpu)
     writes = {register: value for register, value in target.items() if found.get(register) != value}
     code = _code(held, target, not writes)
     change = None if code is None else CacheChange(found, MappingProxyType(writes), code)
     return Step(change, target)
 
 
-def _cache_registers(layout: CacheLayout, cores: Iterable[int]) -> Registers:
-    # Cores without their own class share class 0 with the iGPU
+def _cache_registers(layout: CacheLayout, cores: Iterable[int], igpu: bool) -> Registers:
+    # Cores without their own class share class 0, and so does the iGPU where there is one
     classes = {placed.core: placed.clos for placed in layout.cores}
-    values = {
-        Register(RegisterKind.IGPU_MASK): layout.others,
-        Register(RegisterKind.WAY_MASK, 0): layout.others,
-    }
+    values = {Register(RegisterKind.WAY_MASK, 0): layout.others}
+    if igpu:
+        values[Register(RegisterKind.IGPU_MASK)] = layout.others
     values |= {Register(RegisterKind.WAY_MASK, placed.clos): placed.mask for placed in layout.cores}
     values |= {Register(RegisterKind.CORE_CLASS, core): classes.get(core, 0) for core in cores}
     return MappingProxyType(values)
