@@ -75,7 +75,8 @@ For interrupts, cache ways and more modes, see `example.toml` and [Config](#conf
   routes interrupts, programs L3 cache classes through MSRs, and audits all of it every few
   seconds, reapplying anything that drifted.
 - Threads a mode no longer covers get back the core and priority they had before; interrupts
-  go to the housekeeping cores.
+  go to the housekeeping cores; cache classes coreward set go back to every way for every core.
+  Nothing coreward did not set is touched, so starting in `released` changes nothing.
 - `coreward mode <name>` switches modes by writing `/run/coreward/active` (operator group);
   the daemon applies it. A reboot returns to `default_mode`; `released` undoes everything.
 
@@ -135,7 +136,8 @@ used:
   (refuse mode switches while alive), `required` (should always exist; warn when missing).
 - `[[modes.<name>.irq]]`: `name` (an alias from `[host.interrupts]`, or a glob) and `cpus`.
 - `cache_ways = { <core> = <ways> }`: each core gets a contiguous run from the top way down;
-  class 0 keeps the rest, shared with the integrated GPU on CPUs that have one.
+  class 0 keeps the rest, shared with the integrated GPU on CPUs that have one. A mode without
+  `cache_ways` leaves the cache as it is.
 
 ## Hardware notes
 
