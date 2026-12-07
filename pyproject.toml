@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "coreward"
+version = "0.1.0"
+description = "Place named threads, interrupts and L3 cache on shielded cores by mode"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-cov", "pylint", "ruff", "mypy"]
+
+[project.urls]
+Repository = "https://github.com/COO-Utilities/coreward"
+
+[project.scripts]
+coreward = "coreward.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: needs root on a test machine",
+    "hardware: needs the target host",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.pylint.main]
+py-version = "3.11"
+
+[tool.pylint.format]
+max-line-length = 100
+
+[tool.pylint.design]
+# A small class with one method is fine when it holds state
+min-public-methods = 1
+
+[tool.pylint.basic]
+# Test names already say what they check
+no-docstring-rgx = "^(_|test_)"

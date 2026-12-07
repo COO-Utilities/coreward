@@ -1,0 +1,62 @@
+# coreward config for one host, installed to /etc/coreward/coreward.toml.
+# Shaped like a 14-core host with a 12-way L3 and one fast NIC; values are placeholders.
+schema_version = 1
+
+[host]
+name = "example"
+default_mode = "tracking"
+shielded = "1-5"        # must also be isolated by boot parameters; never core 0
+housekeeping = "6-13"
+cache_ways = 12         # omit to leave the L3 cache alone
+audit_interval_s = 2.0
+
+[host.interrupts]
+# Alias = glob over interrupt names in /proc/interrupts; modes route by alias, never by number
+camera_nic = "mlx5_comp*@pci:0000:02:00.1"
+
+[modes.tracking]
+description = "Camera acquisition, tracking loop and mirror control on shielded cores"
+cache_ways = { 2 = 3, 3 = 2, 4 = 1 }   # per core; class 0 and the iGPU keep the rest
+
+[[modes.tracking.thread]]
+name = "cam:acq"
+unit = "camera.service"
+cpu = 2
+policy = "fifo"
+priority = 70
+required = true         # long-lived: warn when it is missing
+# protect = true would refuse every mode switch while the thread is alive, so keep it for
+# short-lived threads such as a per-exposure pair
+
+[[modes.tracking.thread]]
+name = "track:loop"
+cpu = 3
+policy = "fifo"
+priority = 60
+required = true         # should always exist: warn when it is missing
+
+[[modes.tracking.thread]]
+name = "mirror:ctl"
+cpu = 4
+policy = "fifo"
+priority = 50
+
+# Interrupt threads are named irq/<n>-<name>; kernel thread names may exceed 15 bytes.
+# No cpu: set priority only
+[[modes.tracking.thread]]
+name = "irq/*-mlx5_comp*@pci:0000:02:00.1"
+policy = "fifo"
+priority = 40
+
+[[modes.tracking.irq]]
+name = "camera_nic"
+cpus = "6-13"
+
+[modes.engineering]
+description = "Tracking loop only, for testing on the bench"
+
+[[modes.engineering.thread]]
+name = "track:loop"
+cpu = 3
+policy = "fifo"
+priority = 60

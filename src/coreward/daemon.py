@@ -1,0 +1,474 @@
+"""The coreward daemon: keep the host in its active mode.
+
+On start it resumes the requested mode (default_mode after a boot) and applies it. Then, in one
+thread, it places threads as they name themselves, follows mode requests, and audits everything
+every audit_interval_s, reapplying anything that drifted. Problems are logged when they appear,
+change level or clear, and published with everything coreward holds in status.json.
+"""
+
+from __future__ import annotations
+
+import errno
+import logging
+import os
+import sys
+import time
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
+from types import MappingProxyType
+from typing import Final, NoReturn, Protocol, TypeVar
+
+from coreward.config import (
+    Config,
+    ConfigError,
+    Host,
+    Mode,
+    Policy,
+    format_cpus,
+    load,
+    parse_cpus,
+    validate,
+)
+from coreward.plan import (
+    DRIFT_WINDOW_S,
+    CacheChange,
+    Change,
+    Code,
+    DriftCounter,
+    Held,
+    HeldThread,
+    IrqChange,
+    Level,
+    Plan,
+    Problem,
+    ThreadChange,
+    drift_problem,
+    plan,
+    plan_thread,
+)
+from coreward.system import (
+    EventsLost,
+    Placement,
+    Register,
+    RegisterKind,
+    Registers,
+    Report,
+    Request,
+    Snapshot,
+    Thread,
+    ThreadEvent,
+)
+
+LOG: Final = logging.getLogger("coreward")
+Value = TypeVar("Value")
+EVENT_POLL_S: Final = 0.25  # longest wait before checking for a mode request
+SLOW_PLACEMENT_NS: Final = 1_000_000  # THR-05: placed within 1 ms of being named
+JOURNAL_PRIORITIES: Final = {
+    logging.DEBUG: 7,
+    logging.INFO: 6,
+    logging.WARNING: 4,
+    logging.ERROR: 3,
+    logging.CRITICAL: 2,
+}
+
+
+class System(Protocol):
+    """What the daemon reads from and changes on the host; LiveSystem is the real one."""
+
+    def snapshot(self, host: Host) -> Snapshot:
+        """Read everything coreward manages."""
+
+    def thread(self, tid: int) -> Thread | None:
+        """Read one thread, or return None if it has exited."""
+
+    def request(self) -> Request | None:
+        """Return the mode last requested."""
+
+    def set_thread(self, tid: int, placement: Placement) -> None:
+        """Place one thread."""
+
+    def set_irq(self, number: int, cpus: frozenset[int]) -> None:
+        """Route one interrupt."""
+
+    def write_cache(self, writes: Registers) -> None:
+        """Write cache registers."""
+
+    def read_status(self) -> Report | None:
+        """Return the status last published."""
+
+    def write_status(self, status: Report) -> None:
+        """Publish the daemon's state."""
+
+
+class Events(Protocol):
+    """Thread events; ProcessEvents is the real source."""
+
+    def wait(self, timeout: float) -> list[ThreadEvent]:
+        """Return the events that arrive within the timeout."""
+
+
+@dataclass(frozen=True)
+class _Active:
+    """The config in force, its active mode, and the request that chose the mode."""
+
+    config: Config
+    mode: Mode
+    request: Request | None = None
+
+
+class Daemon:
+    """Keep the host in its active mode; see the module docstring for the cycle."""
+
+    def __init__(
+        self, config_path: Path, system: System, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        config = _load_valid(config_path)
+        self._config_path = config_path
+        self._system = system
+        self._clock = clock
+        self._active = _Active(config, config.mode(config.host.default_mode))
+        self._held = Held()
+        self._problems = Problems(clock)
+        self._next_audit = 0.0
+
+    def run(self, events: Events) -> NoReturn:
+        """Start, then serve forever; systemd stops the daemon with a signal."""
+        self.start()
+        while True:
+            self.tick(events)
+
+    def start(self) -> None:
+        """Take over what an earlier run held, then apply the requested mode."""
+        self._held = _previous_held(self._system.read_status())
+        self._switch(self._system.request())
+
+    def tick(self, events: Events) -> None:
+        """Wait for events until the next check is due, place them, then do what is due."""
+        try:
+            arrived = events.wait(min(self._next_audit - self._clock(), EVENT_POLL_S))
+            # Publish once per batch: placing comes first, status can wait a moment
+            if [event for event in arrived if self._place(event)]:
+                self._publish()
+        except EventsLost:
+            message = "the kernel dropped rename events; scanning every thread"
+            self._problems.event(Problem(Level.WARNING, Code.EVENTS_LOST, "events", message))
+            self._next_audit = self._clock()
+        if (request := self._system.request()) != self._active.request:
+            self._switch(request)
+        elif self._clock() >= self._next_audit:
+            self._audit()
+
+    def _switch(self, request: Request | None) -> None:
+        # A request reloads the config, so `coreward mode <current>` applies an edited file
+        current = self._active
+        name = current.config.host.default_mode if request is None else request.name
+        try:
+            config = _load_valid(self._config_path)
+            self._active = _Active(config, config.mode(name), request)
+            LOG.info("[%s] %s: applying", Code.MODE, name)
+        except (ConfigError, KeyError) as error:
+            self._active = replace(current, request=request)
+            message = f"cannot apply mode {name!r} ({error}); staying in {current.mode.name}"
+            self._problems.event(Problem(Level.ERROR, Code.CONFIG_INVALID, "config", message))
+        self._audit()
+
+    def _audit(self) -> None:
+        host = self._active.config.host
+        result = plan(self._active.mode, host, self._system.snapshot(host), self._held)
+        self._held, failures = self._apply(result)
+        self._problems.audit([*result.problems, *failures])
+        self._next_audit = self._clock() + host.audit_interval_s
+        self._publish()
+
+    def _place(self, event: ThreadEvent) -> bool:
+        # Return True if something changed
+        thread = self._system.thread(event.tid)
+        if thread is None:
+            LOG.debug("[%s] tid %d: exited before it could be placed", Code.THREAD_GONE, event.tid)
+            return False
+        host, mode = self._active.config.host, self._active.mode
+        step = plan_thread(mode, host, thread, self._held.threads.get(event.tid))
+        threads = dict(self._held.threads)
+        if step.held is None:
+            threads.pop(event.tid, None)
+        else:
+            threads[event.tid] = step.held
+        changes = () if step.change is None else (step.change,)
+        result = Plan(changes, (), replace(self._held, threads=MappingProxyType(threads)))
+        self._held, failures = self._apply(result, event.timestamp_ns)
+        for failure in failures:
+            self._problems.event(failure)
+        return bool(changes)
+
+    def _apply(self, result: Plan, named_ns: int | None = None) -> tuple[Held, list[Problem]]:
+        # A change that fails leaves its item held as before, so the next audit retries it
+        held, failures = result.held, []
+        for change in result.changes:
+            try:
+                self._make(change)
+            except ProcessLookupError:
+                LOG.debug(
+                    "[%s] %s: exited before it could be placed", Code.THREAD_GONE, change.item
+                )
+                held = _revert(held, self._held, change)
+            except OSError as error:
+                failures.append(_failure(change, error))
+                held = _revert(held, self._held, change)
+            else:
+                self._report(change, named_ns)
+        return held, failures
+
+    def _make(self, change: Change) -> None:
+        match change:
+            case ThreadChange():
+                self._system.set_thread(change.thread.tid, change.placement)
+            case IrqChange():
+                self._system.set_irq(change.irq.number, change.cpus)
+            case CacheChange():
+                self._system.write_cache(change.writes)
+
+    def _report(self, change: Change, named_ns: int | None) -> None:
+        if change.code is Code.DRIFT:
+            self._problems.drift(change)
+            return
+        if named_ns is None:
+            LOG.info("[%s] %s: %s", change.code, change.item, change.expected)
+            return
+        latency_ns = time.monotonic_ns() - named_ns
+        latency = f"{latency_ns / 1e6:.2f} ms"
+        LOG.info("[%s] %s: %s, in %s", change.code, change.item, change.expected, latency)
+        if latency_ns > SLOW_PLACEMENT_NS:
+            message = f"placed {latency} after it was named; the target is 1 ms"
+            self._problems.event(Problem(Level.WARNING, Code.PLACE_SLOW, change.item, message))
+
+    def _publish(self) -> None:
+        request = self._active.request
+        status = {
+            "mode": self._active.mode.name,
+            "request": None if request is None else list(request.stamp),
+            "updated": time.time(),
+            "pid": os.getpid(),
+            "audit_interval_s": self._active.config.host.audit_interval_s,
+            "held": held_report(self._held),
+            "problems": self._problems.publish(),
+        }
+        try:
+            self._system.write_status(status)
+        except OSError as error:
+            # Logged like any problem: once while it lasts, then when it clears
+            failure = Problem(Level.ERROR, Code.STATUS_FAILED, "status.json", str(error.strerror))
+            self._problems.event(failure)
+
+
+@dataclass
+class _Record:
+    """A problem while it lasts: when it was first and last seen, and how many checks saw it."""
+
+    problem: Problem
+    first: float
+    last: float
+    count: int = 1
+
+
+class Problems:
+    """Current problems, logged once when they appear, change level or clear.
+
+    Audit problems last until the next audit. Event problems (drift, slow placement, lost events,
+    failures between audits) last DRIFT_WINDOW_S after they last happened.
+    """
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self._clock = clock
+        self._drift = DriftCounter()
+        self._audit: list[Problem] = []
+        self._events: dict[tuple[Code, str], tuple[Problem, float]] = {}
+        self._records: dict[tuple[Code, str], _Record] = {}
+
+    def audit(self, problems: Iterable[Problem]) -> None:
+        """Replace the problems found by the last audit."""
+        self._audit = list(problems)
+
+    def event(self, problem: Problem) -> None:
+        """Record a problem that happened once."""
+        self._events[problem.code, problem.item] = (problem, self._clock())
+        self.publish()
+
+    def drift(self, change: Change) -> None:
+        """Record a drift that was just reapplied; repeats make it an error."""
+        self.event(drift_problem(change, self._drift.record(change.item, self._clock())))
+
+    def publish(self) -> list[Report]:
+        """Log what appeared, changed level or cleared since the last call; return the list."""
+        now = self._clock()
+        self._events = {
+            key: (problem, seen)
+            for key, (problem, seen) in self._events.items()
+            if now - seen < DRIFT_WINDOW_S
+        }
+        current = {(problem.code, problem.item): problem for problem in self._audit}
+        current |= {key: problem for key, (problem, _) in self._events.items()}
+        for key in self._records.keys() - current.keys():
+            LOG.info("[%s] %s: cleared", *key)
+            del self._records[key]
+        wall = time.time()
+        for key, problem in current.items():
+            record = self._records.get(key)
+            if record is None or record.problem.level != problem.level:
+                LOG.log(problem.level, "[%s] %s: %s", problem.code, problem.item, problem.message)
+            if record is None:
+                self._records[key] = _Record(problem, wall, wall)
+            else:
+                record.problem, record.last, record.count = problem, wall, record.count + 1
+        return [_record_report(record) for record in self._records.values()]
+
+
+# Helpers
+
+
+def _load_valid(path: Path) -> Config:
+    config = load(path)
+    if problems := validate(config):
+        raise ConfigError("; ".join(problems))
+    return config
+
+
+def _revert(held: Held, before: Held, change: Change) -> Held:
+    # Hold the item as it was before the change was tried
+    match change:
+        case ThreadChange():
+            return replace(held, threads=_reverted(held.threads, before.threads, change.thread.tid))
+        case IrqChange():
+            return replace(held, irqs=_reverted(held.irqs, before.irqs, change.irq.number))
+        case CacheChange():
+            return replace(held, cache=before.cache)
+
+
+def _reverted(
+    items: Mapping[int, Value], before: Mapping[int, Value], key: int
+) -> Mapping[int, Value]:
+    values = dict(items)
+    if key in before:
+        values[key] = before[key]
+    else:
+        values.pop(key, None)
+    return MappingProxyType(values)
+
+
+def _failure(change: Change, error: OSError) -> Problem:
+    match change:
+        case IrqChange() if error.errno == errno.EIO:
+            message = (
+                "the kernel manages this interrupt and will not move it; limit the device's "
+                "queues to housekeeping cores, or add managed_irq to isolcpus="
+            )
+            return Problem(Level.ERROR, Code.IRQ_MANAGED, change.item, message)
+        case CacheChange():
+            message = f"cannot write {change.expected}: {error.strerror}"
+            return Problem(Level.ERROR, Code.CACHE_FAILED, change.item, message)
+        case _:
+            message = f"cannot set {change.expected}: {error.strerror}"
+            return Problem(Level.ERROR, Code.PLACE_FAILED, change.item, message)
+
+
+def _record_report(record: _Record) -> Report:
+    return record.problem.report() | {
+        "first": record.first,
+        "last": record.last,
+        "count": record.count,
+    }
+
+
+# What coreward holds, saved in status.json so that a restarted daemon can still release it
+
+
+def held_report(held: Held) -> Report:
+    """Return held state as JSON-ready values."""
+    return {
+        "threads": {
+            str(tid): {
+                "placement": _placement_report(thread.placement),
+                "original": _placement_report(thread.original),
+            }
+            for tid, thread in held.threads.items()
+        },
+        "irqs": {str(number): format_cpus(cpus) for number, cpus in held.irqs.items()},
+        "cache": None
+        if held.cache is None
+        else [
+            [str(register.kind), register.index, value] for register, value in held.cache.items()
+        ],
+    }
+
+
+def held_from_report(report: Report) -> Held:
+    """Rebuild held state; raise KeyError, TypeError or ValueError if the report is malformed."""
+    cache = report["cache"]
+    return Held(
+        threads=MappingProxyType(
+            {
+                int(tid): HeldThread(
+                    _placement(thread["placement"]), _placement(thread["original"])
+                )
+                for tid, thread in report["threads"].items()
+            }
+        ),
+        irqs=MappingProxyType(
+            {int(number): parse_cpus(cpus) for number, cpus in report["irqs"].items()}
+        ),
+        cache=None
+        if cache is None
+        else MappingProxyType(
+            {Register(RegisterKind(kind), int(index)): int(value) for kind, index, value in cache}
+        ),
+    )
+
+
+def _placement_report(placement: Placement) -> Report:
+    cpus = None if placement.cpus is None else format_cpus(placement.cpus)
+    return {"cpus": cpus, "policy": str(placement.policy), "priority": placement.priority}
+
+
+def _placement(report: Report) -> Placement:
+    cpus = None if report["cpus"] is None else parse_cpus(report["cpus"])
+    return Placement(cpus, Policy(report["policy"]), int(report["priority"]))
+
+
+def _previous_held(status: Report | None) -> Held:
+    if status is None:
+        return Held()
+    try:
+        return held_from_report(status["held"])
+    except (KeyError, TypeError, ValueError) as error:
+        LOG.warning(
+            "[%s] status.json: cannot read what was held (%s); starting empty",
+            Code.STATUS_FAILED,
+            error,
+        )
+        return Held()
+
+
+# Logging
+
+
+class JournalFormatter(logging.Formatter):
+    """Format `<level> [<code>] <item>: <detail>`, with a syslog priority prefix for journald."""
+
+    def __init__(self, priority_prefix: bool) -> None:
+        super().__init__()
+        self._priority_prefix = priority_prefix
+
+    def format(self, record: logging.LogRecord) -> str:
+        line = f"{record.levelname.lower()} {record.getMessage()}"
+        if not self._priority_prefix:
+            return line
+        return f"<{JOURNAL_PRIORITIES.get(record.levelno, JOURNAL_PRIORITIES[logging.INFO])}>{line}"
+
+
+def configure_logging(debug: bool = False) -> None:
+    """Log to stderr; under systemd (JOURNAL_STREAM set) journald reads each line's priority."""
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(JournalFormatter(priority_prefix="JOURNAL_STREAM" in os.environ))
+    LOG.handlers = [handler]
+    LOG.setLevel(logging.DEBUG if debug else logging.INFO)
+    LOG.propagate = False

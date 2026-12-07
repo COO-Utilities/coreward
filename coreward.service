@@ -1,0 +1,46 @@
+# coreward: keep timing-critical threads, interrupts and L3 cache placed by mode.
+# install.sh adds a drop-in that sets Group= to the operator group, which owns /run/coreward.
+[Unit]
+Description=coreward thread, interrupt and cache placement
+Documentation=https://github.com/COO-Utilities/coreward
+ConditionPathExists=/etc/coreward/coreward.toml
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/coreward run
+Restart=on-failure
+RestartSec=2
+
+# Mode requests: the operator group may replace /run/coreward/active. Preserved across
+# restarts so a restarted daemon resumes the mode; a reboot clears /run.
+RuntimeDirectory=coreward
+RuntimeDirectoryMode=0775
+RuntimeDirectoryPreserve=yes
+UMask=0022
+
+# Root, but limited to changing other threads' scheduling and writing the cache MSRs
+CapabilityBoundingSet=CAP_SYS_NICE CAP_SYS_RAWIO
+NoNewPrivileges=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# Netlink for process events; Unix for journald
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+DevicePolicy=closed
+DeviceAllow=char-cpu/msr rw
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+# Not set, on purpose: ProtectKernelTunables= would make /proc/irq read-only, RestrictRealtime=
+# would stop coreward giving other threads real-time policies, and PrivateNetwork= would hide
+# the kernel's process events, which are only sent to the host's network namespace.
+
+[Install]
+WantedBy=multi-user.target

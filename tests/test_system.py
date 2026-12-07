@@ -1,0 +1,272 @@
+"""Reading and changing the system: fake roots for files, dicts for MSRs, and the live host."""
+
+import ctypes
+import os
+import struct
+import threading
+from dataclasses import replace
+
+import pytest
+
+from conftest import EXAMPLE, FakeHost
+from coreward.config import Policy, load
+from coreward.system import (
+    CN_IDX_PROC,
+    CORE_CLASS_MSR,
+    IGPU_MASK_MSR,
+    PROC_EVENT_COMM,
+    WAY_MASK_MSR,
+    Irq,
+    LiveSystem,
+    Placement,
+    ProcessEvents,
+    Register,
+    RegisterKind,
+    Thread,
+    _proc_events,  # parsing is worth testing on its own
+    msr_reader,
+    read_cache,
+    read_irqs,
+    read_request,
+    read_snapshot,
+    read_status,
+    read_thread,
+    read_threads,
+    set_irq,
+    set_thread,
+    write_cache,
+    write_request,
+    write_status,
+)
+
+HOST = load(EXAMPLE).host
+KERNEL_FLAGS = 0x00208040
+PR_SET_NAME = 15
+
+
+def test_threads_are_read_with_name_unit_and_scheduling(fake_host: FakeHost) -> None:
+    fake_host.process(500, "0::/system.slice/camera.service/payload\n")
+    fake_host.thread(500, 500, "camerad")
+    fake_host.thread(500, 501, "cam:acq", cpus="2", policy=1, priority=70)
+    fake_host.thread(500, 502, "odd (name) x", policy=3)
+    fake_host.process(2, "0::/\n")
+    fake_host.thread(2, 2, "kthreadd", cpus="0-13", flags=KERNEL_FLAGS)
+    threads = sorted(read_threads(fake_host.root), key=lambda thread: thread.tid)
+    housekeeping = frozenset(range(6, 14))
+    assert threads == [
+        Thread(2, "kthreadd", None, True, frozenset(range(14)), Policy.OTHER, 0),
+        Thread(500, "camerad", "camera.service", False, housekeeping, Policy.OTHER, 0),
+        Thread(501, "cam:acq", "camera.service", False, frozenset({2}), Policy.FIFO, 70),
+        Thread(502, "odd (name) x", "camera.service", False, housekeeping, Policy.OTHER, 0),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("cgroup", "unit"),
+    [
+        ("0::/system.slice/hispec@hsfei_atcam.service\n", "hispec@hsfei_atcam.service"),
+        ("0::/user.slice/user-1000.slice/session-3.scope\n", "session-3.scope"),
+        ("0::/system.slice\n", None),
+        ("12:cpuset:/camera\n", None),
+    ],
+)
+def test_unit_is_the_innermost_cgroup_v2_unit(
+    fake_host: FakeHost, cgroup: str, unit: str | None
+) -> None:
+    fake_host.process(7, cgroup)
+    fake_host.thread(7, 7, "a")
+    thread = read_thread(7, fake_host.root)
+    assert thread is not None and thread.unit == unit
+
+
+def test_threads_that_exit_while_read_are_skipped(fake_host: FakeHost) -> None:
+    fake_host.process(500)
+    (fake_host.root / "proc/500/task/501").mkdir()
+    (fake_host.root / "proc/600").mkdir()
+    (fake_host.root / "proc/self").mkdir()
+    assert not list(read_threads(fake_host.root))
+    assert read_thread(501, fake_host.root) is None
+    assert read_thread(999, fake_host.root) is None
+
+
+def test_thread_that_exits_before_its_affinity_is_read_is_skipped(fake_host: FakeHost) -> None:
+    fake_host.process(7)
+    fake_host.thread(7, 7, "a")
+    del fake_host.affinities[7]
+    assert read_thread(7, fake_host.root) is None
+
+
+def test_interrupts_with_handlers_are_read_in_order(fake_host: FakeHost) -> None:
+    fake_host.irq(205, "mlx5_comp0@pci:0000:02:00.1", "1,3")
+    fake_host.irq(9, "", "0-13")
+    (fake_host.root / "sys/kernel/irq/77").mkdir()  # freed while being read
+    fake_host.irq(124, "PCIe PME,aerdrv", "0-13")
+    assert read_irqs(fake_host.root) == [
+        Irq(124, "PCIe PME,aerdrv", frozenset(range(14))),
+        Irq(205, "mlx5_comp0@pci:0000:02:00.1", frozenset({1, 3})),
+    ]
+
+
+def test_cache_registers_are_read() -> None:
+    values = {
+        (0, WAY_MASK_MSR): 0x03F,
+        (0, WAY_MASK_MSR + 1): 0xE00,
+        (0, IGPU_MASK_MSR): 0x1,
+        (0, CORE_CLASS_MSR): 0,
+        (2, CORE_CLASS_MSR): (1 << 32) | 5,  # the low bits are a monitoring id
+    }
+    assert read_cache(lambda core, address: values[core, address], cores=[0, 2], classes=2) == {
+        Register(RegisterKind.WAY_MASK, 0): 0x03F,
+        Register(RegisterKind.WAY_MASK, 1): 0xE00,
+        Register(RegisterKind.IGPU_MASK): 0x1,
+        Register(RegisterKind.CORE_CLASS, 0): 0,
+        Register(RegisterKind.CORE_CLASS, 2): 1,
+    }
+
+
+def test_msr_reader_reads_a_register_at_its_address(fake_host: FakeHost) -> None:
+    device = fake_host.root / "dev/cpu/0/msr"
+    device.parent.mkdir(parents=True)
+    device.write_bytes(bytes(IGPU_MASK_MSR) + (0x1).to_bytes(8, "little"))
+    read_msr = msr_reader(fake_host.root)
+    assert read_msr(0, IGPU_MASK_MSR) == 0x1
+    with pytest.raises(OSError, match="short read"):
+        read_msr(0, IGPU_MASK_MSR + 1)
+    with pytest.raises(FileNotFoundError):
+        read_msr(1, IGPU_MASK_MSR)
+
+
+def test_unreadable_cache_is_none() -> None:
+    def denied(core: int, address: int) -> int:
+        raise PermissionError(f"core {core} register {address:#x}")
+
+    assert read_cache(denied, cores=[0], classes=2) is None
+
+
+def test_snapshot_reads_isolation_and_skips_cache_without_host_cache(fake_host: FakeHost) -> None:
+    fake_host.isolate("1-5")
+    snapshot = read_snapshot(replace(HOST, cache_ways=None), fake_host.root)
+    assert (snapshot.isolated, snapshot.cache) == (frozenset(range(1, 6)), None)
+    assert read_snapshot(HOST, fake_host.root).cache is None
+
+
+def test_requests_are_told_apart_even_when_repeated(fake_host: FakeHost) -> None:
+    assert read_request(fake_host.root) is None
+    (fake_host.root / "run/coreward").mkdir(parents=True)
+    first = write_request("engineering", fake_host.root)
+    again = write_request("engineering", fake_host.root)
+    assert read_request(fake_host.root) == again
+    assert (first.name, again.name) == ("engineering", "engineering")
+    assert first.stamp != again.stamp
+    assert (fake_host.root / "run/coreward/active").stat().st_mode & 0o777 == 0o664
+
+
+def test_status_round_trips(fake_host: FakeHost) -> None:
+    assert read_status(fake_host.root) is None
+    (fake_host.root / "run/coreward").mkdir(parents=True)
+    write_status({"mode": "tracking"}, fake_host.root)
+    assert read_status(fake_host.root) == {"mode": "tracking"}
+    assert not list((fake_host.root / "run/coreward").glob(".*"))
+
+
+def test_interrupt_routing_writes_the_cpu_list(fake_host: FakeHost) -> None:
+    fake_host.irq(205, "mlx5_comp0", "0-13")
+    set_irq(205, frozenset({6, 7, 8, 13}), fake_host.root)
+    assert read_irqs(fake_host.root)[0].cpus == {6, 7, 8, 13}
+
+
+def test_cache_writes_masks_before_classes_and_keeps_monitoring_ids() -> None:
+    registers = {(3, CORE_CLASS_MSR): 7}
+    order: list[tuple[int, int]] = []
+
+    def write(core: int, address: int, value: int) -> None:
+        order.append((core, address))
+        registers[core, address] = value
+
+    writes = {
+        Register(RegisterKind.CORE_CLASS, 3): 2,
+        Register(RegisterKind.WAY_MASK, 2): 0x180,
+        Register(RegisterKind.IGPU_MASK): 0x03F,
+    }
+    write_cache(writes, lambda core, address: registers[core, address], write)
+    assert order[-1] == (3, CORE_CLASS_MSR)
+    assert registers == {
+        (3, CORE_CLASS_MSR): 2 << 32 | 7,
+        (0, WAY_MASK_MSR + 2): 0x180,
+        (0, IGPU_MASK_MSR): 0x03F,
+    }
+
+
+def test_process_events_are_parsed_from_netlink_datagrams() -> None:
+    def message(kind: int, body: bytes) -> bytes:
+        event = struct.pack("=IIQ", kind, 0, 12345) + body
+        connector = struct.pack("=IIIIHH", CN_IDX_PROC, 1, 0, 0, len(event), 0) + event
+        length = 16 + len(connector)
+        padding = b"\0" * (-length % 4)
+        return struct.pack("=IHHII", length, 3, 0, 0, 0) + connector + padding
+
+    comm = message(PROC_EVENT_COMM, struct.pack("=ii16s", 42, 40, b"cam:acq"))
+    fork = message(0x1, struct.pack("=iiii", 1, 1, 43, 43))
+    parsed = list(_proc_events(comm + fork))
+    assert [(kind, stamp) for kind, stamp, _ in parsed] == [(PROC_EVENT_COMM, 12345), (0x1, 12345)]
+    assert struct.unpack_from("=i", parsed[0][2]) == (42,)
+
+
+def test_a_rename_arrives_as_an_event() -> None:
+    renamed = threading.Event()
+    done = threading.Event()
+
+    def worker() -> None:
+        ctypes.CDLL(None).prctl(PR_SET_NAME, b"cwtest:event", 0, 0, 0)
+        renamed.set()
+        done.wait(2)
+
+    with ProcessEvents() as events:
+        thread = threading.Thread(target=worker)
+        thread.start()
+        renamed.wait(2)
+        tids = {event.tid for event in events.wait(1.0)}
+        done.set()
+        thread.join()
+    assert thread.native_id in tids
+
+
+def test_own_thread_can_be_placed_without_privilege() -> None:
+    cores = sorted(os.sched_getaffinity(0))
+    if len(cores) < 2:
+        pytest.skip("needs two cores")
+    placed: list[frozenset[int]] = []
+
+    def worker() -> None:
+        tid = threading.get_native_id()
+        set_thread(tid, Placement(frozenset({cores[-1]}), Policy.OTHER, 0))
+        placed.append(frozenset(os.sched_getaffinity(tid)))
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join()
+    assert placed == [frozenset({cores[-1]})]
+
+
+def test_live_host_reads_this_thread() -> None:
+    thread = read_thread(os.getpid())
+    assert thread is not None and not thread.kernel
+    assert thread.cpus == frozenset(os.sched_getaffinity(0))
+    assert any(found.tid == os.getpid() for found in read_threads())
+
+
+def test_live_system_reads_and_writes_under_its_root(fake_host: FakeHost) -> None:
+    fake_host.process(7)
+    fake_host.thread(7, 7, "a")
+    fake_host.irq(205, "nic", "1")
+    (fake_host.root / "run/coreward").mkdir(parents=True)
+    live = LiveSystem(fake_host.root)
+    assert [thread.tid for thread in live.snapshot(HOST).threads] == [7]
+    assert live.thread(7) is not None and live.request() is None
+    live.set_irq(205, frozenset({6}))
+    live.write_status({"mode": "x"})
+    assert live.read_status() == {"mode": "x"}
+    with pytest.raises(FileNotFoundError):
+        live.write_cache({Register(RegisterKind.IGPU_MASK): 1})
+    with pytest.raises(ProcessLookupError):
+        live.set_thread(2**22 + 1, Placement(None, Policy.OTHER, 0))
