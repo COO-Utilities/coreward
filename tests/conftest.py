@@ -7,6 +7,7 @@ import pytest
 
 from coreward import system
 from coreward.config import Policy, parse_cpus
+from coreward.daemon import LOG
 from coreward.system import Thread
 
 EXAMPLE = Path(__file__).parents[1] / "example.toml"
@@ -115,6 +116,13 @@ class FakeHost:
         path = self.root / "run/coreward/active"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"{mode}\n", encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def fixture_restore_logging(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Undo configure_logging after each test; `coreward run` calls it with pytest's stderr."""
+    for attribute in ("handlers", "propagate", "level"):
+        monkeypatch.setattr(LOG, attribute, getattr(LOG, attribute))
 
 
 @pytest.fixture(name="fake_host")

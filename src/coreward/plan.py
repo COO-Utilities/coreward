@@ -380,7 +380,9 @@ def _unmatched_irqs(mode: Mode, host: Host, irqs: Sequence[Irq]) -> list[Problem
 def _plan_cache(
     mode: Mode, host: Host, found: Registers | None, held: Registers | None
 ) -> Step[Registers]:
-    if host.cache_ways is None:
+    # Like threads and interrupts, the cache is only touched when a mode asks for it, or to give
+    # back what coreward set for an earlier mode
+    if host.cache_ways is None or (not mode.cache_ways and held is None):
         return Step()
     if found is None:
         message = "cannot read the registers (needs root and the msr module)"
@@ -389,6 +391,10 @@ def _plan_cache(
     igpu = Register(RegisterKind.IGPU_MASK) in found
     target = _cache_registers(cache_layout(mode, host.cache_ways), cores, igpu)
     writes = {register: value for register, value in target.items() if found.get(register) != value}
+    if not mode.cache_ways:
+        # Every way to every core, then hold nothing, as for a released thread
+        release = CacheChange(found, MappingProxyType(writes), Code.RELEASED) if writes else None
+        return Step(release)
     code = _code(held, target, not writes)
     change = None if code is None else CacheChange(found, MappingProxyType(writes), code)
     return Step(change, target)

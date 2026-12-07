@@ -289,15 +289,21 @@ def test_released_resets_cache_and_gives_everything_back() -> None:
     thread_change, irq_change, cache_change = result.changes
     assert thread_change == ThreadChange(acquisition, NORMAL, Code.RELEASED)
     assert irq_change.code is Code.RELEASED
-    assert isinstance(cache_change, CacheChange)
+    assert isinstance(cache_change, CacheChange) and cache_change.code is Code.RELEASED
     assert set(cache_change.writes.values()) == {ALL_WAYS, 0}
-    assert (result.held.threads, result.held.irqs) == ({}, {})
+    assert (result.held.threads, result.held.irqs, result.held.cache) == ({}, {}, None)
 
 
-def test_unreadable_cache_is_a_warning() -> None:
-    result = plan(ENGINEERING, HOST, Snapshot(), Held())
-    assert not result.changes
-    assert codes(result) == [Code.CACHE_UNAVAILABLE]
+def test_a_mode_without_cache_ways_leaves_a_cache_it_never_set_alone() -> None:
+    untouched = MappingProxyType(dict(reset_cache()) | {Register(RegisterKind.IGPU_MASK): 0x1})
+    result = run(CONFIG.mode(RELEASED), cache=untouched)
+    assert (result.changes, result.held.cache) == ((), None)
+
+
+def test_unreadable_cache_is_a_warning_when_a_mode_uses_it() -> None:
+    result = plan(TRACKING, HOST, Snapshot(threads=(make_thread("track:loop"),)), Held())
+    assert Code.CACHE_UNAVAILABLE in codes(result)
+    assert Code.CACHE_UNAVAILABLE not in codes(plan(ENGINEERING, HOST, Snapshot(), Held()))
 
 
 def test_host_without_cache_leaves_it_alone() -> None:

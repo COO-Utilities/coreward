@@ -50,10 +50,12 @@ priority = 0
 
 # Run in another process, as a camera would: name a thread, live briefly, report its cores
 WORKERS = f"""
-import json, os, threading, time
+import ctypes, json, os, threading, time
 seen = []
+# Python passes thread names to the kernel only from 3.14, so name them directly (PR_SET_NAME)
+set_name = lambda name: ctypes.CDLL(None).prctl(15, name.encode(), 0, 0, 0)
 def work(index):
-    threading.current_thread().name = f"cwtest:{{index}}"  # Python passes the name to the kernel
+    set_name(f"cwtest:{{index}}")
     time.sleep({LIFETIME_S})
     seen.append(sorted(os.sched_getaffinity(0)))
 threads = []
