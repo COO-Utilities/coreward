@@ -3,8 +3,11 @@
 import errno
 import json
 import logging
+import os
+import sys
 import time
 from dataclasses import replace
+from pathlib import Path
 from types import MappingProxyType
 
 import pytest
@@ -409,14 +412,19 @@ def test_journal_lines_carry_a_priority_under_systemd(prefix: bool, line: str) -
     assert JournalFormatter(priority_prefix=prefix).format(record) == line
 
 
-def test_configure_logging_uses_the_journal_prefix_under_systemd(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("matches", "line"), [(True, "<3>error [x] y: z"), (False, "error [x] y: z")]
+)
+def test_configure_logging_prefixes_only_when_stderr_is_the_journal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, matches: bool, line: str
 ) -> None:
-    for attribute in ("handlers", "propagate", "level"):
-        monkeypatch.setattr(LOG, attribute, getattr(LOG, attribute))
-    monkeypatch.setenv("JOURNAL_STREAM", "8:1234")
-    configure_logging(debug=True)
+    with open(tmp_path / "stderr", "w", encoding="utf-8") as stderr:
+        details = os.fstat(stderr.fileno())
+        inode = details.st_ino if matches else details.st_ino + 1
+        monkeypatch.setattr(sys, "stderr", stderr)
+        monkeypatch.setenv("JOURNAL_STREAM", f"{details.st_dev}:{inode}")
+        configure_logging(debug=True)
     (handler,) = LOG.handlers
     assert LOG.level == logging.DEBUG and not LOG.propagate
     record = logging.LogRecord("coreward", logging.ERROR, "", 0, "[x] y: z", (), None)
-    assert handler.format(record) == "<3>error [x] y: z"
+    assert handler.format(record) == line

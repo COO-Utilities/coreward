@@ -466,9 +466,19 @@ class JournalFormatter(logging.Formatter):
 
 
 def configure_logging(debug: bool = False) -> None:
-    """Log to stderr; under systemd (JOURNAL_STREAM set) journald reads each line's priority."""
+    """Log to stderr; when stderr is the journal, prefix each line with its priority for journald."""
     handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(JournalFormatter(priority_prefix="JOURNAL_STREAM" in os.environ))
+    handler.setFormatter(JournalFormatter(priority_prefix=_stderr_is_journal()))
     LOG.handlers = [handler]
     LOG.setLevel(logging.DEBUG if debug else logging.INFO)
     LOG.propagate = False
+
+
+def _stderr_is_journal() -> bool:
+    # systemd sets JOURNAL_STREAM to the device and inode of the stream it connected; children
+    # inherit the variable even when their stderr goes elsewhere, so compare (systemd.exec(5))
+    try:
+        details = os.fstat(sys.stderr.fileno())
+    except OSError:
+        return False
+    return os.environ.get("JOURNAL_STREAM") == f"{details.st_dev}:{details.st_ino}"
