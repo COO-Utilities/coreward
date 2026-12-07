@@ -1,6 +1,7 @@
 """The command line: exit codes, text and JSON output of check, status and verify."""
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -92,7 +93,7 @@ def inspect(capsys: pytest.CaptureFixture[str], host: FakeHost, *argv: str) -> t
 def daemon_status(host: FakeHost, mode: str = "tracking", **fields: object) -> None:
     """Publish a status as a running daemon would."""
     (host.root / "run/coreward").mkdir(parents=True, exist_ok=True)
-    status = {"mode": mode, "request": None, "updated": time.time(), "pid": 4242}
+    status = {"mode": mode, "request": None, "updated": time.time(), "pid": os.getpid()}
     write_status(status | {"audit_interval_s": 2.0, "problems": []} | fields, host.root)
 
 
@@ -124,7 +125,7 @@ def test_status_shows_the_daemon_and_its_problems(
     daemon_status(tracking_host(fake_host), problems=[managed])
     code, out = inspect(capsys, fake_host, "status")
     assert code == ExitCode.OK
-    assert out.splitlines()[0] == "host example, mode tracking (daemon pid 4242)"
+    assert out.splitlines()[0] == f"host example, mode tracking (daemon pid {os.getpid()})"
     assert out.splitlines()[-1] == f"error [irq-managed] irq 205 {NIC}: x"
     code, _ = inspect(capsys, fake_host, "verify")
     assert code == ExitCode.MISMATCH
@@ -236,7 +237,7 @@ def test_mode_without_a_name_prints_the_active_mode(
 ) -> None:
     daemon_status(fake_host, "engineering")
     code, out = inspect(capsys, fake_host, "mode")
-    assert (code, out) == (ExitCode.OK, "engineering (daemon pid 4242)\n")
+    assert (code, out) == (ExitCode.OK, f"engineering (daemon pid {os.getpid()})\n")
 
 
 def test_mode_waits_for_the_daemon_to_apply_it(
@@ -328,6 +329,16 @@ def test_run_serves_until_interrupted(
     monkeypatch.setattr(cli.Daemon, "run", interrupt)
     code, _ = inspect(capsys, fake_host, "run")
     assert code == ExitCode.OK
+
+
+def test_a_status_from_a_process_that_exited_means_the_daemon_is_not_running(
+    capsys: pytest.CaptureFixture[str], fake_host: FakeHost
+) -> None:
+    with subprocess.Popen([sys.executable, "-c", "pass"]) as finished:
+        finished.wait()
+    daemon_status(fake_host, pid=finished.pid)
+    _, out = inspect(capsys, fake_host, "status")
+    assert out.splitlines()[-1] == STOPPED
 
 
 def test_a_corrupt_or_stale_status_means_the_daemon_is_not_running(

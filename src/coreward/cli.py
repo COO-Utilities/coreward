@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -231,9 +232,21 @@ def _running_daemon(root: Path) -> Report | None:
         if status is None:
             return None
         recent = time.time() - status["updated"] <= STALE_AFTER_AUDITS * status["audit_interval_s"]
+        pid = int(status["pid"])
     except (KeyError, TypeError, ValueError):
         return None
-    return status if recent else None
+    return status if recent and _alive(pid) else None
+
+
+def _alive(pid: int) -> bool:
+    # Signal 0 only checks that the process exists; a root daemon refuses other users, but exists
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def _merged_problems(found: Sequence[Problem], daemon: Report | None) -> list[Report]:
