@@ -331,6 +331,11 @@ def test_drift_counts_only_the_window_and_each_item_alone() -> None:
     assert counter.record("a", now=DRIFT_WINDOW_S + 0.5) == 2
 
 
+def test_readme_lists_every_code() -> None:
+    readme = (EXAMPLE.parent / "README.md").read_text(encoding="utf-8")
+    assert [code for code in Code if f"| `{code}` |" not in readme] == []
+
+
 @pytest.mark.parametrize("level", list(Level))
 def test_problem_line_format(level: Level) -> None:
     problem = Problem(level, Code.DRIFT, "x tid 1", "detail")

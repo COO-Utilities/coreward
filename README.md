@@ -98,8 +98,29 @@ must act. A warning means something unexpected that coreward fixed or that may b
 `required` thread not running). Problems are logged once when they appear and once when they
 clear, as `<level> [<code>] <item>: <detail>`, and listed in `/run/coreward/status.json`. Under
 systemd each line carries its priority, so `journalctl -u coreward -p warning` filters by level.
-The full case list is in the [design document](docs/coreward-design-and-requirements.docx),
-Section 10.
+
+| Code | Level | Meaning |
+|---|---|---|
+| `mode` | info | A mode is being applied |
+| `placed` | info | A thread, interrupt or cache register was set as the mode asks |
+| `released` | info | A thread or interrupt the mode no longer covers was given back |
+| `thread-gone` | debug | A thread exited before it could be placed |
+| `drift` | warning | Something changed an item coreward set; reapplied. An error at 5 in 60 s |
+| `thread-missing` | warning | No thread matches a `required` rule |
+| `rule-overlap` | warning | An item matches two rules; the first wins |
+| `unmanaged-thread` | warning | A user thread runs only on shielded cores and no rule covers it |
+| `irq-unmatched` | warning | An interrupt rule matches no interrupt |
+| `place-slow` | warning | A thread was placed more than 1 ms after it was named |
+| `events-lost` | warning | The kernel dropped rename events; every thread is scanned |
+| `cache-unavailable` | warning | The cache registers cannot be read; cache is skipped |
+| `not-isolated` | warning | A shielded core is not isolated by the kernel |
+| `conflicting-service` | warning | irqbalance or tuned is running and will fight coreward |
+| `daemon-stopped` | warning | Shown by `status` and `verify`: the daemon is not running |
+| `place-failed` | error | A thread or interrupt could not be set |
+| `irq-managed` | error | The kernel manages an interrupt and will not move it |
+| `cache-failed` | error | A cache register could not be written |
+| `config-invalid` | error | A requested mode or edited config cannot be applied; the old mode stays |
+| `status-failed` | error | `status.json` cannot be written (a warning if unreadable at start) |
 
 ## Config
 
