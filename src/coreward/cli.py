@@ -10,7 +10,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
-from typing import Any, Final, NoReturn
+from typing import Final, NoReturn
 
 from coreward.config import (
     DEFAULT_CONFIG,
@@ -31,6 +31,7 @@ from coreward.system import (
     ROOT,
     LiveSystem,
     ProcessEvents,
+    Report,
     Request,
     Snapshot,
     cores_text,
@@ -41,7 +42,6 @@ from coreward.system import (
     write_request,
 )
 
-Report = dict[str, Any]
 STALE_AFTER_AUDITS: Final = 3  # status older than this many audits means the daemon is not running
 MODE_WAIT_S: Final = 10.0
 MODE_POLL_S: Final = 0.05
