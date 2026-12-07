@@ -136,6 +136,20 @@ def test_msr_reader_reads_a_register_at_its_address(fake_host: FakeHost) -> None
         read_msr(1, IGPU_MASK_MSR)
 
 
+def test_cpu_without_an_igpu_has_no_igpu_register() -> None:
+    values = {(0, WAY_MASK_MSR): 0x03F, (0, CORE_CLASS_MSR): 0}
+
+    def read(core: int, address: int) -> int:
+        if (core, address) not in values:
+            raise OSError(5, "Input/output error")
+        return values[core, address]
+
+    assert read_cache(read, cores=[0], classes=1) == {
+        Register(RegisterKind.WAY_MASK, 0): 0x03F,
+        Register(RegisterKind.CORE_CLASS, 0): 0,
+    }
+
+
 def test_unreadable_cache_is_none() -> None:
     def denied(core: int, address: int) -> int:
         raise PermissionError(f"core {core} register {address:#x}")

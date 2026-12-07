@@ -249,6 +249,19 @@ def test_cache_writes_only_the_registers_that_differ() -> None:
     assert change.found.startswith("core 2 class 0, core 3 class 0")
 
 
+def test_cpu_without_an_igpu_gets_no_igpu_write() -> None:
+    found = MappingProxyType(
+        {
+            key: value
+            for key, value in reset_cache().items()
+            if key.kind is not RegisterKind.IGPU_MASK
+        }
+    )
+    (change,) = run(cache=found).changes
+    assert isinstance(change, CacheChange)
+    assert Register(RegisterKind.IGPU_MASK) not in change.writes
+
+
 def test_held_cache_that_changed_is_drift() -> None:
     target = run(cache=reset_cache()).held.cache
     assert target is not None

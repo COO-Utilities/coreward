@@ -16,7 +16,7 @@ camera_nic = "mlx5_comp*@pci:0000:02:00.1"
 
 [modes.tracking]
 description = "Camera acquisition, tracking loop and mirror control on shielded cores"
-cache_ways = { 2 = 3, 3 = 2, 4 = 1 }   # per core; class 0 and the iGPU keep the rest
+cache_ways = { 2 = 3, 3 = 2, 4 = 1 }   # per core; class 0 (and any iGPU) keeps the rest
 
 [[modes.tracking.thread]]
 name = "cam:acq"

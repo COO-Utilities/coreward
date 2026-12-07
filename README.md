@@ -111,7 +111,7 @@ used:
   (refuse mode switches while alive), `required` (should always exist; warn when missing).
 - `[[modes.<name>.irq]]`: `name` (an alias from `[host.interrupts]`, or a glob) and `cpus`.
 - `cache_ways = { <core> = <ways> }`: each core gets a contiguous run from the top way down;
-  class 0 and the iGPU keep the rest.
+  class 0 keeps the rest, shared with the integrated GPU on CPUs that have one.
 
 ## Step-0 findings
 
