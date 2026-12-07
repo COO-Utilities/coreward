@@ -21,6 +21,8 @@ the kernel command line, for example `isolcpus=2-3`, and reboot.
 
 - C or C++: `pthread_setname_np(pthread_self(), "cam:acq");`
 - Python 3.14 and newer: `threading.Thread(target=..., name="cam:acq")`
+- Older Python, from inside the thread: `ctypes.CDLL(None).prctl(15, b"cam:acq", 0, 0, 0)`
+  (15 is `PR_SET_NAME`)
 
 **3. Write the host config**, `coreward.toml`:
 
