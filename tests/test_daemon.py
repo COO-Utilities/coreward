@@ -35,6 +35,7 @@ from coreward.system import (
     Snapshot,
     Thread,
     ThreadEvent,
+    UnsafeFileError,
 )
 
 HOST = load(EXAMPLE).host
@@ -49,8 +50,9 @@ class FakeSystem:
         self.cache: dict[Register, int] = {Register(RegisterKind.IGPU_MASK): ALL_WAYS}
         self.cache |= {Register(RegisterKind.WAY_MASK, clos): ALL_WAYS for clos in range(6)}
         self.cache |= {Register(RegisterKind.CORE_CLASS, core): 0 for core in range(14)}
-        self.requested: Request | None = None
+        self.requested: Request | UnsafeFileError | None = None
         self.status: Report | None = None
+        self.status_error: UnsafeFileError | None = None
         self.failures: dict[str, OSError] = {}
 
     def snapshot(self, host: Host) -> Snapshot:
@@ -67,7 +69,9 @@ class FakeSystem:
         return self.threads.get(tid)
 
     def request(self) -> Request | None:
-        """Return the request the test made."""
+        """Return the request the test made, or raise the error it set."""
+        if isinstance(self.requested, UnsafeFileError):
+            raise self.requested
         return self.requested
 
     def set_thread(self, tid: int, placement: Placement) -> None:
@@ -92,7 +96,9 @@ class FakeSystem:
         self.cache |= writes
 
     def read_status(self) -> Report | None:
-        """Return the status last written."""
+        """Return the status last written, or raise the error the test set."""
+        if self.status_error is not None:
+            raise self.status_error
         return self.status
 
     def write_status(self, status: Report) -> None:
@@ -198,6 +204,28 @@ def test_an_unknown_requested_mode_is_an_error_and_changes_nothing(
     assert lines(logs, logging.ERROR) == [
         "[config-invalid] config: cannot apply mode 'observing' ('observing'); staying in tracking"
     ]
+
+
+def test_a_request_file_that_is_not_plain_is_reported_once_and_changes_nothing(
+    logs: pytest.LogCaptureFixture,
+) -> None:
+    system = FakeSystem(make_thread("cam:acq", 501))
+    daemon = started(system)
+    system.requested = UnsafeFileError("active is a link")
+    daemon.tick(FakeEvents())
+    daemon.tick(FakeEvents())
+    assert system.threads[501].cpus == {2}
+    assert system.status is not None and system.status["mode"] == "tracking"
+    assert lines(logs, logging.ERROR) == [
+        "[config-invalid] request: active is a link; ignored, staying in tracking"
+    ]
+
+
+def test_held_state_that_cannot_be_trusted_starts_empty(logs: pytest.LogCaptureFixture) -> None:
+    system = FakeSystem(make_thread("cam:acq", 501))
+    system.status_error = UnsafeFileError("owned by uid 1000")
+    started(system)
+    assert "owned by uid 1000" in lines(logs, logging.WARNING)[0]
 
 
 def test_a_request_reloads_the_config(write_config: ConfigWriter) -> None:

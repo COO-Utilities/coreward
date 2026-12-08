@@ -271,7 +271,7 @@ warnings and errors only.
 | `irq-managed` | error | The kernel manages an interrupt and will not move it |
 | `cache-failed` | error | A cache register could not be written |
 | `config-invalid` | error | A requested mode or edited config cannot be applied; the old mode stays |
-| `status-failed` | error | `status.json` cannot be written (a warning if unreadable at start) |
+| `status-failed` | error | `status.json` cannot be written (a warning if, at start, it is unreadable or was not written by the daemon's user) |
 
 The daemon also publishes its state in `/run/coreward/status.json`, readable by anyone: the
 active mode, when it last checked, its pid, every problem with when it was first and last seen,
@@ -293,6 +293,11 @@ joined it after logging in (log in again), or coreward is not installed.
 
 **`coreward mode` says the daemon did not apply the mode.** Check `systemctl status coreward`
 and `journalctl -u coreward`.
+
+**`config-invalid` on `request`.** `/run/coreward/active` is a link, a FIFO or another
+non-plain file, so the daemon ignored it without reading it. Remove it and switch again with
+`coreward mode`, which writes a plain file. The daemon only ever reads these two files as plain
+files of its own directory, since the operator group can replace them.
 
 **`irq-managed`.** The kernel spreads some devices' interrupts itself and refuses to move them.
 Limit the device's queues to the housekeeping cores (for a network card, `ethtool -L` in the
