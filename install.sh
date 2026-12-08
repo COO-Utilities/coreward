@@ -15,13 +15,15 @@ getent group "$group" >/dev/null || { echo "install.sh: no group named $group" >
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
     { echo "install.sh: coreward needs Python 3.11 or newer" >&2; exit 1; }
 
-# One executable file: the package as a zipapp, run in isolated mode
+# One executable file: the package as a zipapp, run in isolated mode. The archive is built
+# outside the staged sources, which zipapp refuses to overwrite
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-cp -r "$source/src/coreward" "$stage/"
-cp "$source/src/coreward/__main__.py" "$stage/__main__.py"
-find "$stage" -name __pycache__ -prune -exec rm -rf {} +
-python3 -m zipapp "$stage" -p "/usr/bin/python3 -I" -o "$stage/coreward"
+mkdir "$stage/app"
+cp -r "$source/src/coreward" "$stage/app/"
+cp "$source/src/coreward/__main__.py" "$stage/app/__main__.py"
+find "$stage/app" -name __pycache__ -prune -exec rm -rf {} +
+python3 -m zipapp "$stage/app" -p "/usr/bin/python3 -I" -o "$stage/coreward"
 install -m 0755 "$stage/coreward" /usr/local/bin/coreward
 
 install -m 0644 "$source/coreward.service" /etc/systemd/system/coreward.service
