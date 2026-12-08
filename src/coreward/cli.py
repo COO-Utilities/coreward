@@ -35,6 +35,7 @@ from coreward.system import (
     Report,
     Request,
     Snapshot,
+    UnsafeFileError,
     cores_text,
     read_request,
     read_snapshot,
@@ -221,7 +222,11 @@ class _Active:
 def _active(config: Config, root: Path) -> _Active:
     if (status := _running_daemon(root)) is not None:
         return _Active(status["mode"], f"daemon pid {status['pid']}", status)
-    if (request := read_request(root)) is not None:
+    try:
+        request = read_request(root)
+    except UnsafeFileError:
+        request = None
+    if request is not None:
         return _Active(request.name, "requested; daemon not running", None)
     return _Active(config.host.default_mode, "default; daemon not running", None)
 

@@ -58,6 +58,7 @@ from coreward.system import (
     Snapshot,
     Thread,
     ThreadEvent,
+    UnsafeFileError,
 )
 
 LOG: Final = logging.getLogger("coreward")
@@ -83,7 +84,7 @@ class System(Protocol):
         """Read one thread, or return None if it has exited."""
 
     def request(self) -> Request | None:
-        """Return the mode last requested."""
+        """Return the mode last requested; raise UnsafeFileError if the file is not plain."""
 
     def set_thread(self, tid: int, placement: Placement) -> None:
         """Place one thread."""
@@ -95,7 +96,7 @@ class System(Protocol):
         """Write cache registers."""
 
     def read_status(self) -> Report | None:
-        """Return the status last published."""
+        """Return the status last published; raise ValueError if it cannot be trusted."""
 
     def write_status(self, status: Report) -> None:
         """Publish the daemon's state."""
@@ -140,8 +141,8 @@ class Daemon:
 
     def start(self) -> None:
         """Take over what an earlier run held, then apply the requested mode."""
-        self._held = _previous_held(self._system.read_status())
-        self._switch(self._system.request())
+        self._held = _previous_held(self._system)
+        self._switch(self._requested())
 
     def tick(self, events: Events) -> None:
         """Wait for events until the next check is due, place them, then do what is due."""
@@ -154,10 +155,19 @@ class Daemon:
             message = "the kernel dropped rename events; scanning every thread"
             self._problems.event(Problem(Level.WARNING, Code.EVENTS_LOST, "events", message))
             self._next_audit = self._clock()
-        if (request := self._system.request()) != self._active.request:
+        if (request := self._requested()) != self._active.request:
             self._switch(request)
         elif self._clock() >= self._next_audit:
             self._audit()
+
+    def _requested(self) -> Request | None:
+        # A request file that is not a plain file changes nothing: the mode stays as it is
+        try:
+            return self._system.request()
+        except UnsafeFileError as error:
+            message = f"{error}; ignored, staying in {self._active.mode.name}"
+            self._problems.event(Problem(Level.ERROR, Code.CONFIG_INVALID, "request", message))
+            return self._active.request
 
     def _switch(self, request: Request | None) -> None:
         # A request reloads the config, so `coreward mode <current>` applies an edited file
@@ -434,11 +444,10 @@ def _placement(report: Report) -> Placement:
     return Placement(cpus, Policy(report["policy"]), int(report["priority"]))
 
 
-def _previous_held(status: Report | None) -> Held:
-    if status is None:
-        return Held()
+def _previous_held(system: System) -> Held:
     try:
-        return held_from_report(status["held"])
+        status = system.read_status()
+        return Held() if status is None else held_from_report(status["held"])
     except (KeyError, TypeError, ValueError) as error:
         LOG.warning(
             "[%s] status.json: cannot read what was held (%s); starting empty",

@@ -14,11 +14,13 @@ import os
 import select
 import socket
 import struct
+import tempfile
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from stat import S_ISREG
 from types import MappingProxyType, TracebackType
 from typing import Any, Final, Self
 
@@ -29,6 +31,7 @@ ACTIVE_FILE: Final = Path("run/coreward/active")
 STATUS_FILE: Final = Path("run/coreward/status.json")
 REQUEST_PERMISSIONS: Final = 0o664  # the operator group may replace it
 STATUS_PERMISSIONS: Final = 0o644
+RUNTIME_FILE_LIMIT: Final = 1024 * 1024  # bytes; status.json is a few kilobytes
 KERNEL_THREAD_FLAG: Final = 0x00200000  # PF_KTHREAD in the flags field of /proc/<pid>/stat
 UNIT_SUFFIXES: Final = (".service", ".scope")
 
@@ -189,35 +192,40 @@ class Request:
 
 
 def read_request(root: Path = ROOT) -> Request | None:
-    """Return the mode last requested, or None if none was requested since boot."""
-    path = root / ACTIVE_FILE
+    """Return the mode last requested, or None if none was requested since boot.
+
+    Raise UnsafeFileError if the request file is not a plain file.
+    """
     try:
-        name = _read(path).strip()
-        stamp = _stamp(path)
+        text, details = _read_runtime(root / ACTIVE_FILE)
     except FileNotFoundError:
         return None
-    return Request(name, stamp) if name else None
+    name = text.strip()
+    return Request(name, _stamp(details)) if name else None
 
 
 def write_request(name: str, root: Path = ROOT) -> Request:
     """Request a mode for the daemon to apply, and return the request."""
-    path = root / ACTIVE_FILE
-    _write_atomically(path, f"{name}\n", REQUEST_PERMISSIONS)
-    return Request(name, _stamp(path))
+    details = _write_atomically(root / ACTIVE_FILE, f"{name}\n", REQUEST_PERMISSIONS)
+    return Request(name, _stamp(details))
 
 
-def _stamp(path: Path) -> tuple[int, int]:
+def _stamp(details: os.stat_result) -> tuple[int, int]:
     # Each request replaces the file, so its inode and time identify the request
-    details = path.stat()
     return details.st_ino, details.st_mtime_ns
 
 
-def read_status(root: Path = ROOT) -> Report | None:
-    """Return what the daemon last reported, or None if it never ran since boot."""
+def read_status(root: Path = ROOT, owner: int | None = None) -> Report | None:
+    """Return what the daemon last reported, or None if it never ran since boot.
+
+    Raise UnsafeFileError if the file is not a plain file or, given an owner, that user did not
+    write it; raise ValueError if it is not JSON.
+    """
     try:
-        status: Report = json.loads(_read(root / STATUS_FILE))
+        text, _ = _read_runtime(root / STATUS_FILE, owner)
     except FileNotFoundError:
         return None
+    status: Report = json.loads(text)
     return status
 
 
@@ -424,8 +432,9 @@ class LiveSystem:
         write_cache(writes, msr_reader(self.root), msr_writer(self.root))
 
     def read_status(self) -> Report | None:
-        """Return the status last published, from before a restart."""
-        return read_status(self.root)
+        """Return the status last published, from before a restart, if this user wrote it."""
+        # Operators can replace it, and what it says was held is restored with root's rights
+        return read_status(self.root, owner=os.geteuid())
 
     def write_status(self, status: Report) -> None:
         """Publish the daemon's state."""
@@ -538,13 +547,48 @@ def _proc_events(datagram: bytes) -> Iterator[tuple[int, int, bytes]]:
 # Files
 
 
-def _write_atomically(path: Path, text: str, permissions: int) -> None:
-    # Readers see the old file or the new one, never half of one
-    temporary = path.with_name(f".{path.name}.{os.getpid()}")
-    with open(temporary, "w", encoding="utf-8") as file:
-        file.write(text)
-    temporary.chmod(permissions)
-    os.replace(temporary, path)
+class UnsafeFileError(ValueError):
+    """A runtime file that is a link, not a plain file, too large, or not written by its owner."""
+
+
+def _write_atomically(path: Path, text: str, permissions: int) -> os.stat_result:
+    # Readers see the old file or the new one, never half of one. The directory is group-writable,
+    # so the temporary name is random and created exclusively: a predictable one could be a link
+    # planted to redirect a root write
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(text)
+            file.flush()
+            os.fchmod(file.fileno(), permissions)
+            details = os.fstat(file.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)
+        raise
+    return details
+
+
+def _read_runtime(path: Path, owner: int | None = None) -> tuple[str, os.stat_result]:
+    # Refuse links, so an operator cannot point a root read at another file, and anything but a
+    # plain file, so a FIFO cannot block the daemon. Errors never quote the contents
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise UnsafeFileError(f"{path} is a symbolic link") from error
+        raise
+    with os.fdopen(descriptor, "rb") as file:
+        details = os.fstat(file.fileno())
+        if not S_ISREG(details.st_mode) or details.st_nlink != 1:
+            raise UnsafeFileError(f"{path} is not a plain file with one link")
+        if owner is not None and details.st_uid != owner:
+            raise UnsafeFileError(f"{path} is owned by uid {details.st_uid}, not {owner}")
+        data = file.read(RUNTIME_FILE_LIMIT + 1)
+    if len(data) > RUNTIME_FILE_LIMIT:
+        raise UnsafeFileError(f"{path} is larger than {RUNTIME_FILE_LIMIT} bytes")
+    return data.decode("utf-8", errors="replace"), details
 
 
 def _read(path: str | Path) -> str:

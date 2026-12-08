@@ -15,6 +15,7 @@ from coreward.system import (
     CORE_CLASS_MSR,
     IGPU_MASK_MSR,
     PROC_EVENT_COMM,
+    RUNTIME_FILE_LIMIT,
     WAY_MASK_MSR,
     Irq,
     LiveSystem,
@@ -23,6 +24,7 @@ from coreward.system import (
     Register,
     RegisterKind,
     Thread,
+    UnsafeFileError,
     _proc_events,  # parsing is worth testing on its own
     msr_reader,
     read_cache,
@@ -181,6 +183,50 @@ def test_status_round_trips(fake_host: FakeHost) -> None:
     write_status({"mode": "tracking"}, fake_host.root)
     assert read_status(fake_host.root) == {"mode": "tracking"}
     assert not list((fake_host.root / "run/coreward").glob(".*"))
+
+
+def test_a_link_planted_at_a_temporary_name_is_not_written_through(fake_host: FakeHost) -> None:
+    run = fake_host.root / "run/coreward"
+    run.mkdir(parents=True)
+    target = fake_host.root / "target"
+    target.write_text("untouched", encoding="utf-8")
+    (run / f".status.json.{os.getpid()}").symlink_to(target)
+    write_status({"mode": "tracking"}, fake_host.root)
+    assert target.read_text(encoding="utf-8") == "untouched"
+    assert read_status(fake_host.root) == {"mode": "tracking"}
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hard link", "fifo", "too large"])
+def test_a_request_that_is_not_one_plain_file_is_refused_unread(
+    fake_host: FakeHost, kind: str
+) -> None:
+    run = fake_host.root / "run/coreward"
+    run.mkdir(parents=True)
+    secret = fake_host.root / "secret"
+    secret.write_text("secret-content\n", encoding="utf-8")
+    active = run / "active"
+    match kind:
+        case "symlink":
+            active.symlink_to(secret)
+        case "hard link":
+            active.hardlink_to(secret)
+        case "fifo":
+            os.mkfifo(active)
+        case _:
+            active.write_bytes(b"x" * (RUNTIME_FILE_LIMIT + 1))
+    with pytest.raises(UnsafeFileError) as refused:
+        read_request(fake_host.root)
+    assert "secret-content" not in str(refused.value)
+
+
+def test_status_from_another_user_is_refused_when_an_owner_is_required(
+    fake_host: FakeHost,
+) -> None:
+    (fake_host.root / "run/coreward").mkdir(parents=True)
+    write_status({"mode": "tracking"}, fake_host.root)
+    assert read_status(fake_host.root, owner=os.geteuid()) == {"mode": "tracking"}
+    with pytest.raises(UnsafeFileError, match="owned by uid"):
+        read_status(fake_host.root, owner=os.geteuid() + 1)
 
 
 def test_interrupt_routing_writes_the_cpu_list(fake_host: FakeHost) -> None:
