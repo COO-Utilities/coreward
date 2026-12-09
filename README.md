@@ -252,7 +252,7 @@ warnings and errors only.
 
 | Code | Level | Meaning |
 |---|---|---|
-| `mode` | info | A mode is being applied |
+| `mode` | info | A mode is being applied, with why: at start or the mode it replaces, and who requested it (the request file's owner) or the default mode |
 | `placed` | info | A thread, interrupt or cache register was set as the mode asks |
 | `released` | info | A thread or interrupt the mode no longer covers was given back |
 | `thread-gone` | debug | A thread exited before it could be placed |

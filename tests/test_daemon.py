@@ -4,6 +4,7 @@ import errno
 import json
 import logging
 import os
+import pwd
 import sys
 import time
 from dataclasses import replace
@@ -174,7 +175,7 @@ def test_start_applies_the_default_mode_and_publishes_it(logs: pytest.LogCapture
     assert (system.status["mode"], system.status["request"]) == ("tracking", None)
     assert set(system.status["held"]["threads"]) == {"501", "601"}
     assert lines(logs)[:3] == [
-        "[mode] tracking: applying",
+        "[mode] tracking: applying (at start, the default mode)",
         "[placed] cam:acq tid 501: core 2, fifo 70",
         "[placed] track:loop tid 601: core 3, fifo 60",
     ]
@@ -190,6 +191,31 @@ def test_a_request_switches_mode_and_releases_what_it_no_longer_covers() -> None
     assert system.cache[Register(RegisterKind.CORE_CLASS, 2)] == 0
     assert system.status is not None
     assert (system.status["mode"], system.status["request"]) == ("engineering", [1, 2])
+
+
+UNKNOWN_UID = 3_999_999_999
+
+
+@pytest.mark.parametrize(
+    ("owner", "who"),
+    [(os.getuid(), pwd.getpwuid(os.getuid()).pw_name), (UNKNOWN_UID, f"uid {UNKNOWN_UID}")],
+)
+def test_a_switch_logs_who_asked_and_the_mode_it_left(
+    logs: pytest.LogCaptureFixture, owner: int, who: str
+) -> None:
+    system = FakeSystem()
+    daemon = started(system)
+    system.requested = Request("engineering", (1, 2), owner)
+    daemon.tick(FakeEvents())
+    assert f"[mode] engineering: applying (from tracking, requested by {who})" in lines(logs)
+
+
+def test_a_restart_resumes_the_request_and_says_so(logs: pytest.LogCaptureFixture) -> None:
+    system = FakeSystem()
+    system.requested = Request("engineering", (1, 2), os.getuid())
+    started(system)
+    who = pwd.getpwuid(os.getuid()).pw_name
+    assert lines(logs)[0] == f"[mode] engineering: applying (at start, requested by {who})"
 
 
 def test_an_unknown_requested_mode_is_an_error_and_changes_nothing(
