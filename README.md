@@ -9,8 +9,16 @@ has named modes; exactly one is active.
 An application only names its threads; the host config, `/etc/coreward/coreward.toml`, says
 where each named thread runs. No code changes beyond naming, and no dependency on coreward.
 
-Status: early. Tested end to end without root; the parts that need root (real-time policies,
-interrupt routing, cache registers) are covered by tests but not yet run on hardware.
+Status: in use on a 14-core Intel host with a real-time kernel, where thread placement and
+interrupt routing have been tested end to end. Cache partitioning is covered by tests but has
+not yet run on hardware.
+
+**Measured:** on that host, a thread woken every 1 ms stayed within 24 µs of its deadline in every
+run with coreward's placement. Without it, the same thread under load woke up to 19.8 ms late;
+pinned to an isolated core but sharing it with a busy process, up to 0.84 ms.
+[Method, data and limits](docs/results.md).
+
+![Wake lateness per load and mode](docs/results/i5-13500e-2026-12-09/summary.svg)
 
 **Contents:** [Why](#why) · [Terms](#terms) · [Quickstart](#quickstart) ·
 [Config](#config) · [Modes](#modes) · [Commands](#commands) ·
@@ -353,9 +361,10 @@ sudo systemctl daemon-reload
 ## Development
 
 ```
-python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+python3 -m venv .venv && .venv/bin/pip install -e '.[dev,bench]'
 .venv/bin/pytest
-.venv/bin/pylint src tests && .venv/bin/ruff check src tests && .venv/bin/mypy --strict src
+.venv/bin/pylint src tests bench && .venv/bin/ruff check src tests bench
+.venv/bin/mypy --strict src bench
 .venv/bin/coreward check --config example.toml
 ```
 
@@ -366,6 +375,8 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 | `src/coreward/plan.py` | Decide what to change for a mode: placement, drift, release; no I/O |
 | `src/coreward/daemon.py` | The loop: events, audits, mode requests, logging, `status.json` |
 | `src/coreward/cli.py` | The command line |
+| `bench/` | Measure what coreward does for a thread under load: probe, collectors, runner, charts |
+| `docs/results.md` | What the bench measured on real hardware, with the data under `docs/results/` |
 | `tests/` | pytest; `test_integration.py` places real threads end to end, without root |
 | `example.toml` | A complete example host config, every key explained |
 | `coreward.service`, `install.sh` | The systemd unit and its installer |

@@ -1,0 +1,63 @@
+{
+  "host": {
+    "host": "14-core i5-13500E",
+    "kernel": "7.0.0-38-realtime",
+    "cmdline": "BOOT_IMAGE=/vmlinuz-7.0.0-38-realtime root=/dev/mapper/ubuntu--vg-ubuntu--lv ro quiet clocksource=tsc tsc=reliable nmi_watchdog=0 nosoftlockup isolcpus=domain,0-5 rcu_nocbs=0-5 nohz_full=0-5 irqaffinity=6-13 kthread_cpus=6-13 crashkernel=2G-4G:320M,4G-32G:512M,32G-64G:1024M,64G-128G:2048M,128G-:4096M",
+    "isolated": "0-5",
+    "cpu": "13th Gen Intel(R) Core(TM) i5-13500E",
+    "governors": [
+      "powersave"
+    ],
+    "coreward_mode": "released",
+    "coreward_program": "80b137be02e3ba51",
+    "coreward_config": "09235ff49a1189ff"
+  },
+  "plan": {
+    "scenario": "busy",
+    "arms": [
+      "released",
+      "pinned",
+      "coreward",
+      "released"
+    ],
+    "switch": true,
+    "performance": true,
+    "arm_seconds": 60.0,
+    "settle_s": 10.0,
+    "guard_s": 1.0,
+    "period_us": 1000,
+    "probe_name": "bench:probe",
+    "config": "bench/bench.toml",
+    "probe_core": 4,
+    "housekeeping": "6-13",
+    "load": [
+      "spin 6",
+      "spin 7",
+      "spin 8",
+      "spin 9",
+      "spin 10",
+      "spin 11",
+      "spin 12",
+      "stream 13"
+    ]
+  },
+  "probe": {
+    "name": "bench:probe",
+    "tid": 1096803,
+    "period_us": 1000,
+    "timer_slack_ns": 1,
+    "start_ns": 1286340763224895,
+    "wakes": 250343,
+    "missed_periods": 657,
+    "lateness_us": {
+      "p50": 9.339,
+      "p90": 14.631,
+      "p99": 16.84,
+      "p99.9": 1788.99,
+      "p99.99": 2796.345,
+      "max": 19808.578,
+      "mean": 14.819
+    }
+  },
+  "placements": []
+}

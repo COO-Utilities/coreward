@@ -1,0 +1,170 @@
+[
+  {
+    "arm": "released",
+    "mode": "released",
+    "start_ns": 1286350626333593,
+    "settled_ns": 1286351196293124,
+    "end_ns": 1286410626333593,
+    "switch_ms": 567.12987,
+    "slack_after_switch_ns": 1,
+    "collect": {
+      "seconds": 59.43,
+      "cpus": "4",
+      "threads": {
+        "1096803": {
+          "name": "bench:probe",
+          "cpus": "6-13",
+          "policy": "other 0",
+          "involuntary": 1,
+          "voluntary": 59068,
+          "migrations": 11,
+          "run_ms": 619.649,
+          "wait_ms": 716.175,
+          "timer_slack_ns": 1
+        }
+      },
+      "interrupts": {},
+      "coreward_cpu_percent": 1.06
+    },
+    "wakes": 58071,
+    "missed_periods": 359,
+    "lateness_us": {
+      "p50": 9.936,
+      "p90": 11.369,
+      "p99": 13.405,
+      "p99.9": 2792.545,
+      "p99.99": 3795.795,
+      "max": 19808.578,
+      "mean": 20.874
+    }
+  },
+  {
+    "arm": "pinned",
+    "mode": "pinned",
+    "start_ns": 1286410626333593,
+    "settled_ns": 1286411222156656,
+    "end_ns": 1286470626333593,
+    "switch_ms": 594.287636,
+    "slack_after_switch_ns": 1,
+    "collect": {
+      "seconds": 59.404,
+      "cpus": "4",
+      "threads": {
+        "1096803": {
+          "name": "bench:probe",
+          "cpus": "4",
+          "policy": "other 0",
+          "involuntary": 0,
+          "voluntary": 59405,
+          "migrations": 0,
+          "run_ms": 918.965,
+          "wait_ms": 0.0,
+          "timer_slack_ns": 1
+        }
+      },
+      "interrupts": {
+        "CAL": 6,
+        "RES": 2
+      },
+      "coreward_cpu_percent": 1.279
+    },
+    "wakes": 58405,
+    "missed_periods": 0,
+    "lateness_us": {
+      "p50": 14.234,
+      "p90": 16.02,
+      "p99": 17.572,
+      "p99.9": 22.12,
+      "p99.99": 24.636,
+      "max": 43.958,
+      "mean": 14.271
+    }
+  },
+  {
+    "arm": "coreward",
+    "mode": "coreward",
+    "start_ns": 1286470626333593,
+    "settled_ns": 1286471226245313,
+    "end_ns": 1286530626333593,
+    "switch_ms": 598.285073,
+    "slack_after_switch_ns": 0,
+    "collect": {
+      "seconds": 59.4,
+      "cpus": "4",
+      "threads": {
+        "1096803": {
+          "name": "bench:probe",
+          "cpus": "4",
+          "policy": "fifo 70",
+          "involuntary": 0,
+          "voluntary": 59400,
+          "migrations": 0,
+          "run_ms": 814.138,
+          "wait_ms": 0.011,
+          "timer_slack_ns": 0
+        }
+      },
+      "interrupts": {
+        "CAL": 4,
+        "IWI": 1,
+        "LOC": 1,
+        "MCP": 1,
+        "RES": 2
+      },
+      "coreward_cpu_percent": 1.246
+    },
+    "wakes": 58400,
+    "missed_periods": 0,
+    "lateness_us": {
+      "p50": 8.541,
+      "p90": 9.379,
+      "p99": 10.614,
+      "p99.9": 11.643,
+      "p99.99": 14.489,
+      "max": 21.573,
+      "mean": 8.644
+    }
+  },
+  {
+    "arm": "released",
+    "mode": "released",
+    "start_ns": 1286530626333593,
+    "settled_ns": 1286531225214418,
+    "end_ns": 1286590626333593,
+    "switch_ms": 597.33664,
+    "slack_after_switch_ns": 50000,
+    "collect": {
+      "seconds": 59.401,
+      "cpus": "4",
+      "threads": {
+        "1096803": {
+          "name": "bench:probe",
+          "cpus": "6-13",
+          "policy": "other 0",
+          "involuntary": 2,
+          "voluntary": 59159,
+          "migrations": 7,
+          "run_ms": 402.15,
+          "wait_ms": 506.302,
+          "timer_slack_ns": 1
+        }
+      },
+      "interrupts": {
+        "CAL": 5,
+        "TLB": 2
+      },
+      "coreward_cpu_percent": 1.162
+    },
+    "wakes": 58164,
+    "missed_periods": 238,
+    "lateness_us": {
+      "p50": 6.9,
+      "p90": 10.178,
+      "p99": 14.096,
+      "p99.9": 2782.037,
+      "p99.99": 3783.292,
+      "max": 5804.45,
+      "mean": 15.238
+    }
+  }
+]

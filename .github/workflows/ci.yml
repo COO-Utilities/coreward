@@ -18,8 +18,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install -e '.[dev]'
-      - run: ruff check src tests
-      - run: mypy --strict src
-      - run: pylint src tests
+      - run: python -m pip install -e '.[dev,bench]'
+      - run: ruff check src tests bench
+      - run: mypy --strict src bench
+      - run: pylint src tests bench
       - run: pytest
