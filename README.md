@@ -353,9 +353,10 @@ sudo systemctl daemon-reload
 ## Development
 
 ```
-python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+python3 -m venv .venv && .venv/bin/pip install -e '.[dev,bench]'
 .venv/bin/pytest
-.venv/bin/pylint src tests && .venv/bin/ruff check src tests && .venv/bin/mypy --strict src
+.venv/bin/pylint src tests bench && .venv/bin/ruff check src tests bench
+.venv/bin/mypy --strict src bench
 .venv/bin/coreward check --config example.toml
 ```
 
@@ -366,6 +367,7 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 | `src/coreward/plan.py` | Decide what to change for a mode: placement, drift, release; no I/O |
 | `src/coreward/daemon.py` | The loop: events, audits, mode requests, logging, `status.json` |
 | `src/coreward/cli.py` | The command line |
+| `bench/` | Measure what coreward does for a thread under load: probe, collectors, runner, charts |
 | `tests/` | pytest; `test_integration.py` places real threads end to end, without root |
 | `example.toml` | A complete example host config, every key explained |
 | `coreward.service`, `install.sh` | The systemd unit and its installer |

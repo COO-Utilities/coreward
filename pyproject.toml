@@ -13,6 +13,8 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-cov", "pylint", "ruff", "mypy"]
+# Charts from bench results; the host under test needs only the standard library
+bench = ["matplotlib"]
 
 [project.urls]
 Repository = "https://github.com/COO-Utilities/coreward"
@@ -36,7 +38,7 @@ markers = [
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests"]
+src = ["src", "tests", "bench"]
 
 [tool.pylint.main]
 py-version = "3.11"

@@ -1,0 +1,44 @@
+# The modes bench/run.py switches between while the probe runs. run.py reads the cores from this
+# file: the probe's core is the `cpu` of its rule, and load goes on the housekeeping cores.
+#
+# The values describe the host the published results come from: 14 cores, 0-5 isolated at boot
+# (isolcpus=0-5), 6-13 for everything else, and a Mellanox network card. To use another host,
+# change `shielded`, `housekeeping`, the probe's `cpu` (a shielded core nothing else uses) and
+# the network card's pattern (the last column of /proc/interrupts), then run
+# `coreward check --config bench.toml`.
+
+schema_version = 1
+
+[host]
+name = "bench"
+default_mode = "released"
+shielded = "1-5"
+housekeeping = "6-13"
+# No cache_ways: the bench never touches the cache
+
+[host.interrupts]
+network = "mlx5_*"              # every interrupt of the network card
+
+# What `taskset` alone does: the probe on its own core, at normal priority
+[modes.pinned]
+description = "Bench probe on a shielded core at normal priority"
+
+[[modes.pinned.thread]]
+name = "bench:probe"
+cpu = 4
+policy = "other"
+priority = 0
+
+# What coreward does: the same core at a real-time priority, with interrupts kept away
+[modes.coreward]
+description = "Bench probe on a shielded core at fifo 70, network interrupts on housekeeping"
+
+[[modes.coreward.thread]]
+name = "bench:probe"
+cpu = 4
+policy = "fifo"
+priority = 70
+
+[[modes.coreward.irq]]
+name = "network"
+cpus = "6-13"
