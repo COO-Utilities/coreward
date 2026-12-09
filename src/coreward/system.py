@@ -185,10 +185,14 @@ def read_snapshot(host: Host, root: Path = ROOT) -> Snapshot:
 
 @dataclass(frozen=True)
 class Request:
-    """A mode requested with `coreward mode`; stamp changes on every request, even a repeat."""
+    """A mode requested with `coreward mode`; stamp changes on every request, even a repeat.
+
+    owner is the user who wrote the request, as the file's owner shows.
+    """
 
     name: str
     stamp: tuple[int, int]
+    owner: int | None = None
 
 
 def read_request(root: Path = ROOT) -> Request | None:
@@ -201,13 +205,13 @@ def read_request(root: Path = ROOT) -> Request | None:
     except FileNotFoundError:
         return None
     name = text.strip()
-    return Request(name, _stamp(details)) if name else None
+    return Request(name, _stamp(details), details.st_uid) if name else None
 
 
 def write_request(name: str, root: Path = ROOT) -> Request:
     """Request a mode for the daemon to apply, and return the request."""
     details = _write_atomically(root / ACTIVE_FILE, f"{name}\n", REQUEST_PERMISSIONS)
-    return Request(name, _stamp(details))
+    return Request(name, _stamp(details), details.st_uid)
 
 
 def _stamp(details: os.stat_result) -> tuple[int, int]:

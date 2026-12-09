@@ -11,6 +11,7 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import pwd
 import sys
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -142,7 +143,8 @@ class Daemon:
     def start(self) -> None:
         """Take over what an earlier run held, then apply the requested mode."""
         self._held = _previous_held(self._system)
-        self._switch(self._requested())
+        request = self._requested()
+        self._switch(request, f"at start, {_origin(request)}")
 
     def tick(self, events: Events) -> None:
         """Wait for events until the next check is due, place them, then do what is due."""
@@ -156,7 +158,7 @@ class Daemon:
             self._problems.event(Problem(Level.WARNING, Code.EVENTS_LOST, "events", message))
             self._next_audit = self._clock()
         if (request := self._requested()) != self._active.request:
-            self._switch(request)
+            self._switch(request, f"from {self._active.mode.name}, {_origin(request)}")
         elif self._clock() >= self._next_audit:
             self._audit()
 
@@ -169,14 +171,14 @@ class Daemon:
             self._problems.event(Problem(Level.ERROR, Code.CONFIG_INVALID, "request", message))
             return self._active.request
 
-    def _switch(self, request: Request | None) -> None:
+    def _switch(self, request: Request | None, reason: str) -> None:
         # A request reloads the config, so `coreward mode <current>` applies an edited file
         current = self._active
         name = current.config.host.default_mode if request is None else request.name
         try:
             config = _load_valid(self._config_path)
             self._active = _Active(config, config.mode(name), request)
-            LOG.info("[%s] %s: applying", Code.MODE, name)
+            LOG.info("[%s] %s: applying (%s)", Code.MODE, name, reason)
         except (ConfigError, KeyError) as error:
             self._active = replace(current, request=request)
             message = f"cannot apply mode {name!r} ({error}); staying in {current.mode.name}"
@@ -442,6 +444,17 @@ def _placement_report(placement: Placement) -> Report:
 def _placement(report: Report) -> Placement:
     cpus = None if report["cpus"] is None else parse_cpus(report["cpus"])
     return Placement(cpus, Policy(report["policy"]), int(report["priority"]))
+
+
+def _origin(request: Request | None) -> str:
+    if request is None:
+        return "the default mode"
+    if request.owner is None:
+        return "requested"
+    try:
+        return f"requested by {pwd.getpwuid(request.owner).pw_name}"
+    except KeyError:
+        return f"requested by uid {request.owner}"
 
 
 def _previous_held(system: System) -> Held:

@@ -173,6 +173,7 @@ def test_requests_are_told_apart_even_when_repeated(fake_host: FakeHost) -> None
     again = write_request("engineering", fake_host.root)
     assert read_request(fake_host.root) == again
     assert (first.name, again.name) == ("engineering", "engineering")
+    assert again.owner == os.geteuid()
     assert first.stamp != again.stamp
     assert (fake_host.root / "run/coreward/active").stat().st_mode & 0o777 == 0o664
 
