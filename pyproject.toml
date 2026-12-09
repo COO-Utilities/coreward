@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "coreward"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Place named threads, interrupts and L3 cache on shielded cores by mode"
 readme = "README.md"
 authors = [{ name = "Elijah Anakalea-Buckley" }]
@@ -19,6 +19,9 @@ Repository = "https://github.com/COO-Utilities/coreward"
 
 [project.scripts]
 coreward = "coreward.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "coreward.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from conftest import EXAMPLE, ConfigWriter, FakeHost
-from coreward import cli, system
+from coreward import __version__, cli, system
 from coreward.cli import ExitCode, main
 from coreward.system import (
     CORE_CLASS_MSR,
@@ -59,6 +59,13 @@ def test_check_fails_on_an_unreadable_file(capsys: pytest.CaptureFixture[str]) -
 def test_the_package_runs_as_a_program() -> None:
     command = [sys.executable, "-m", "coreward", "check", "--config", str(EXAMPLE)]
     assert subprocess.run(command, capture_output=True, check=False).returncode == ExitCode.OK
+
+
+def test_version_prints_the_package_version(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as raised:
+        main(["--version"])
+    assert raised.value.code == ExitCode.OK
+    assert capsys.readouterr().out == f"coreward {__version__}\n"
 
 
 def test_bad_arguments_exit_with_error_not_refused() -> None:

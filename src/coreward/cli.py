@@ -13,6 +13,7 @@ from enum import IntEnum
 from pathlib import Path
 from typing import Final, NoReturn
 
+from coreward import __version__
 from coreward.config import (
     DEFAULT_CONFIG,
     RELEASED,
@@ -78,6 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
     # Tests point this at a fake /proc, /sys and /run tree
     common.add_argument("--root", type=Path, default=ROOT, help=argparse.SUPPRESS)
     parser = _Parser(prog="coreward", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"coreward {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check", parents=[common], help="validate the config offline")
     check.set_defaults(handler=run_check)

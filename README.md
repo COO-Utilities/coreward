@@ -1,5 +1,7 @@
 # coreward
 
+[![CI](https://github.com/COO-Utilities/coreward/actions/workflows/ci.yml/badge.svg)](https://github.com/COO-Utilities/coreward/actions/workflows/ci.yml)
+
 Keeps timing-critical threads on shielded CPU cores with a fixed real-time priority, routes
 interrupts away from those cores, and gives each placed core its own share of L3 cache. A host
 has named modes; exactly one is active.
@@ -221,6 +223,7 @@ masks for every mode.
 | `coreward mode` | Print the active mode and where it came from |
 | `coreward mode <name> [--force]` | Switch to a mode and wait for the daemon to apply it |
 | `coreward run [--debug]` | The daemon. systemd runs it; `--debug` also logs threads that exited before they could be placed |
+| `coreward --version` | Print the installed version |
 
 Every command takes `--config <file>` (default `/etc/coreward/coreward.toml`) and `--json`
 (one JSON document instead of text), and none ever prompts.
@@ -366,3 +369,4 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
 | `tests/` | pytest; `test_integration.py` places real threads end to end, without root |
 | `example.toml` | A complete example host config, every key explained |
 | `coreward.service`, `install.sh` | The systemd unit and its installer |
+| `.github/workflows/ci.yml` | Lint and test on every push and pull request |
