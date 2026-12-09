@@ -488,7 +488,7 @@ class JournalFormatter(logging.Formatter):
 
 
 def configure_logging(debug: bool = False) -> None:
-    """Log to stderr; when stderr is the journal, prefix each line with its priority for journald."""
+    """Log to stderr, each line prefixed with its journald priority when stderr is the journal."""
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(JournalFormatter(priority_prefix=_stderr_is_journal()))
     LOG.handlers = [handler]
