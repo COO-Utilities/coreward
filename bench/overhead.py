@@ -4,7 +4,7 @@
 The probe runs for the whole run on its shielded core at fifo, placed by hand at the start of
 every arm, so its placement never changes. The arms differ only in the daemon: not running,
 running at its usual audit, auditing ten times as often, and, with --cache-ways, the same two
-with the cache in the config, which makes every audit read the cache registers of every core.
+with cache ways reserved, which adds the cache registers to what an audit checks.
 Interrupts are counted on the probe's core and on the other shielded cores, which run nothing,
 so anything that reaches them while the daemon runs is the daemon's doing. An idle core can be
 woken without an interrupt being counted, so --busy-core keeps one shielded core busy at fifo,

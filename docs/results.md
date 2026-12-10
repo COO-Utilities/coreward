@@ -4,12 +4,13 @@ A thread that must wake on time was measured under three kinds of load, with cor
 between three modes underneath it. With coreward's placement in force, its worst wake in every
 60 s run stayed between 11 and 24 µs late. Left alone it reached 2.8 to 19.8 ms under load, and
 pinning it to a core without a real-time priority still left stalls of up to 0.84 ms when
-another process shared that core.
+another process shared that core. coreward itself costs about 1 % of one housekeeping core and
+made no measurable difference to the thread ([below](#what-coreward-itself-costs)).
 
 ![Wake lateness per scenario and mode](results/i5-13500e-2026-12-09/summary.svg)
 
-Each line runs from the median wake to the worst one, with a dot at p99.9 (1 wake in 1,000 is
-later). Each mode has two lines per scenario: the run was repeated.
+Each bar is the worst wake of the worse of two runs. The axis is logarithmic: each gridline is ten
+times the one before. Every run's median, p99.9 and worst are in [the table](#results).
 
 ## The host
 
@@ -119,8 +120,61 @@ the tables and charts were drawn from.
   `intruder` (the timer that wakes it, or a signal from another core), close to none in `busy`.
   None came from devices, because nothing used the network during the runs.
 - **coreward's own cost:** about 1 % of one housekeeping core (0.97 to 1.28 %), with a full
-  check every 2 s. A mode
-  switch (`coreward mode`, until the daemon confirms) took 0.3 to 0.6 s.
+  check every 2 s; measured on its own [below](#what-coreward-itself-costs). A mode switch
+  (`coreward mode`, until the daemon confirms) took 0.3 to 0.6 s.
+
+## What coreward itself costs
+
+A second bench, [`bench/overhead.py`](../bench/overhead.py), holds the probe still and changes
+only the daemon. The probe is placed by hand on core 4 at fifo priority 70 at the start of every
+arm, so its placement never changes. Core 5 runs a fifo busy loop, as a spinning camera thread
+would; cores 1-3 run nothing. Anything that reaches cores 1-3 or 5 while the daemon runs is the
+daemon's doing. An idle core can be woken without an interrupt being counted; the busy one
+cannot, which is why it is there.
+
+| Arm | Daemon |
+|---|---|
+| `manual` | Not running (first and last) |
+| `coreward` | Running, a full check every 2 s (the default) |
+| `fast-audit` | A full check every 0.2 s |
+| `cache` | Every 2 s, with 2 of the 12 L3 ways reserved for core 4 |
+| `cache-fast` | Every 0.2 s, with the cache ways |
+
+Same host and boot flags as above, the fixed coreward described below, `performance` governor,
+60 s per arm, 2026-12-10 01:18 UTC:
+
+| arm | p99.9 µs | worst µs | coreward CPU, % of one core | interrupts on cores 1-3 | interrupts on core 5 |
+|---|---|---|---|---|---|
+| manual | 12.4 | 14.7 | | 0 | 0 |
+| coreward | 12.4 | 14.7 | 1.01 | 0 | 0 |
+| fast-audit | 12.8 | 16.7 | 8.92 | 0 | 0 |
+| cache | 12.3 | 17.0 | 1.05 | 0 | 0 |
+| cache-fast | 13.0 | 15.5 | 9.00 | 0 | timer tick (LOC) 5,926 |
+| manual (again) | 12.3 | 14.7 | | 3 each of IWI, LOC, MCP | timer tick (LOC) 59,756 |
+
+**What the numbers say:**
+
+- **The thread cannot tell the daemon is there.** Its p99.9 stayed at 12.3 to 13.0 µs in every
+  arm. The worst single wake out of about 58,000 moved by up to 2.3 µs, and not in a consistent
+  direction: in the run before the fix, the `cache` arm's worst was 1.2 µs *lower* than with the
+  daemon stopped.
+- **coreward stays off the shielded cores.** Its threads ran only on cores 6-13, at normal
+  priority, and no interrupt reached a shielded core because of it.
+- **The cost is the check rate.** About 1 % of one housekeeping core at the default 2 s, about
+  9 % at 0.2 s. Reserving cache ways adds almost nothing.
+- **Core 5's timer tick is not coreward's.** `nohz_full` stops the tick on a core running one
+  task; it came back during `cache-fast` and stayed on in the last arm, with the daemon stopped.
+  In the run before the fix it was on throughout, `manual` included.
+
+**The fix this bench found.** Reading a cache register that belongs to another core makes that
+core run the read. coreward 8a3693b read every core's cache registers on every check, so with
+cache ways reserved the busy core took one interrupt (`CAL`) per check: 29 in `cache` and 269 in
+`cache-fast`. Idle cores are woken without a counted interrupt, which is why a first run with no
+busy core showed only 7, on the probe's core. coreward now reads each core's cache class only on a mode switch
+and the shared cache masks through a housekeeping core; the run above has no `CAL` on any
+shielded core. Both runs:
+[`overhead/`](results/i5-13500e-2026-12-10/overhead/report.md) and
+[`overhead-before-fix/`](results/i5-13500e-2026-12-10/overhead-before-fix/report.md).
 
 ## Limits
 
@@ -130,7 +184,10 @@ the tables and charts were drawn from.
   In separate tests on the same host, with a camera streaming data over the ConnectX card,
   routing took the card's interrupts on the shielded cores from about 300,000 per 5 minutes to
   none.
-- **Cache partitioning was not used.** `bench.toml` reserves no cache ways.
+- **Cache partitioning was not measured for its benefit.** `bench.toml` reserves no cache ways;
+  the cost bench reserved some only to measure what holding them costs.
+- **One thread, one config.** The cost was measured with one placed thread. How it grows with
+  many threads, or with threads that rename often, is not measured yet.
 - **The probe is Python.** Its median of 4 to 9 µs includes the interpreter; a C probe would sit
   lower, but the differences between modes are hundreds to thousands of times larger.
 - **`idle` is the least repeatable.** Its unplaced median was 8.8 µs in one round and 34.8 µs in
@@ -145,7 +202,11 @@ The host under test needs Python 3.11 or newer and coreward installed; nothing e
 
 ```
 sudo python3 bench/run.py --scenario intruder --performance      # about 4.5 minutes
+sudo python3 bench/overhead.py --cache-ways 12 --busy-core 5 --performance   # about 6 minutes
 ```
+
+For `overhead.py`, `--cache-ways` is the number of ways in the host's L3 (0 leaves out the cache
+arms) and `--busy-core` a shielded core other than the probe's.
 
 `run.py` stops `coreward.service` if it is running (it must be in `released`), runs its own
 daemon with `bench.toml`, and on every exit, including Ctrl-C, switches back to `released` and

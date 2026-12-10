@@ -167,46 +167,146 @@ def scenario_order(runs: Sequence[Run]) -> list[str]:
     return [name for name in SCENARIO_ORDER if name in found] + sorted(found - set(SCENARIO_ORDER))
 
 
-def summary(runs: Sequence[Run], path: Path) -> None:
-    """Plot, per scenario and mode, the median to worst wake with p99.9 marked, log scale."""
-    scenarios = scenario_order(runs)
-    figure = Figure(figsize=WIDE, facecolor=SURFACE)
-    axes = figure.add_subplot()
-    style(axes)
-    repeats: dict[str, int] = {}
+# How the summary chart explains each scenario and mode to someone new to the bench
+SCENARIO_TEXT: Final = {
+    "idle": ("Quiet machine", "nothing else running"),
+    "busy": ("Busy machine", "every other core 100% busy, one of them copying memory"),
+    "intruder": (
+        "Busy machine and a stray process",
+        "plus a busy process on the thread's own core",
+    ),
+}
+MODE_TEXT: Final = {
+    "released": "Linux default: the thread runs wherever the scheduler puts it",
+    "pinned": "Pinned with taskset: its own isolated core, normal priority",
+    "coreward": "coreward: its own isolated core, real-time priority, interrupts moved away",
+}
+SUMMARY_SIZE: Final = (9.0, 7.6)
+BAR_HEIGHT: Final = 0.7  # of one row, so neighbouring bars keep a gap
+BLOCK_GAP: Final = 2.2  # rows between scenarios, room for each scenario's heading
+AXIS_START_US: Final = 1.0
+AXIS_END_US: Final = 80_000.0
+PERIOD_LINE_US: Final = 1000.0
+
+
+def worst_by_mode(runs: Sequence[Run]) -> dict[str, dict[str, list[float]]]:
+    """Return, per scenario and mode, the worst wake of each run's first arm of that mode."""
+    worst: dict[str, dict[str, list[float]]] = {}
     for run in runs:
-        scenario = run.run["plan"]["scenario"]
-        repeat = repeats[scenario] = repeats.get(scenario, -1) + 1
         # The first arm of each mode only: a repeated released arm comes after the others
         firsts = {arm["arm"]: arm for arm in reversed(run.arms) if arm["lateness_us"]}
-        for index, mode in enumerate(MODE_COLORS):
+        scenario = worst.setdefault(run.run["plan"]["scenario"], {})
+        for mode in MODE_COLORS:
             if mode in firsts:
-                x = scenarios.index(scenario) + (index - 1) * 0.25 + repeat * 0.07
-                first = scenario == scenarios[0] and repeat == 0
-                spread(axes, x, firsts[mode]["lateness_us"], mode, labeled=first)
-    log_scale(axes)
-    axes.set_xticks(range(len(scenarios)), scenarios)
-    axes.set_xlim(-0.5, len(scenarios) - 0.5)
-    axes.set_ylabel("lateness (µs): median to worst, dot at p99.9", color=TEXT_SECONDARY)
-    axes.set_title(
-        f"{runs[0].run['host']['host']}: the probe under each load", color=TEXT_PRIMARY, loc="left"
+                scenario.setdefault(mode, []).append(firsts[mode]["lateness_us"]["max"])
+    return worst
+
+
+def duration(microseconds: float) -> str:
+    """Return a delay in the unit a reader expects: 22 µs, 841 µs, 19.8 ms."""
+    if microseconds < 1000:
+        return f"{microseconds:,.0f} µs"
+    return f"{microseconds / 1000:,.1f} ms"
+
+
+def times_lower(ratio: float) -> str:
+    """Return a ratio rounded as a reader would say it: 15, 700, 900."""
+    return f"{round(ratio, -2 if ratio >= 100 else 0):,.0f}×"
+
+
+def summary(runs: Sequence[Run], path: Path) -> None:
+    """Plot the worst wake per scenario and mode as bars, with what each one means."""
+    worst = worst_by_mode(runs)
+    scenarios = scenario_order(runs)
+    figure = Figure(figsize=SUMMARY_SIZE, facecolor=SURFACE)
+    axes = figure.add_subplot()
+    style(axes)
+    axes.grid(axis="y", visible=False)
+    axes.grid(axis="x", color=GRIDLINE, linewidth=1)
+    modes = list(MODE_COLORS)
+    for block, scenario in enumerate(scenarios):
+        top = block * (len(modes) + BLOCK_GAP)
+        heading(axes, top, scenario, worst[scenario])
+        for offset, mode in enumerate(modes):
+            if mode not in worst[scenario]:
+                continue
+            value = max(worst[scenario][mode])
+            axes.barh(
+                top + offset,
+                value - AXIS_START_US,
+                left=AXIS_START_US,
+                height=BAR_HEIGHT,
+                color=MODE_COLORS[mode],
+                label=MODE_TEXT[mode] if block == 0 else None,
+            )
+            axes.text(value * 1.2, top + offset, duration(value), va="center", color=TEXT_PRIMARY)
+    period_line(axes)
+    axes.set_xscale("log")
+    axes.set_xlim(AXIS_START_US, AXIS_END_US)
+    axes.set_xticks([1, 10, 100, 1000, 10_000], ["1 µs", "10 µs", "100 µs", "1 ms", "10 ms"])
+    axes.xaxis.set_minor_formatter(NullFormatter())
+    axes.set_yticks([])
+    axes.set_ylim(len(scenarios) * (len(modes) + BLOCK_GAP) - BLOCK_GAP, -BLOCK_GAP)
+    axes.set_xlabel("worst wake-up delay (log scale; lower is better)", color=TEXT_SECONDARY)
+    figure.suptitle(
+        "Worst wake-up delay of a thread that must run every 1 ms",
+        x=0.01,
+        ha="left",
+        color=TEXT_PRIMARY,
+        fontsize=14,
+        weight="bold",
     )
-    axes.legend(frameon=False, loc="upper left", labelcolor=TEXT_PRIMARY)
+    # The subtitle is the legend's title, so the layout makes room for both together
+    legend = axes.legend(
+        title=subtitle(runs, worst),
+        title_fontsize=9,
+        alignment="left",
+        frameon=False,
+        loc="lower left",
+        bbox_to_anchor=(-0.01, 1.04),
+        labelcolor=TEXT_PRIMARY,
+        handlelength=1.2,
+    )
+    legend.get_title().set_color(TEXT_SECONDARY)
     save(figure, path)
 
 
-def spread(axes: Axes, x: float, late: Report, mode: str, *, labeled: bool) -> None:
-    """Draw one arm's median-to-worst line with a dot at p99.9."""
-    axes.vlines(x, late["p50"], late["max"], color=MODE_COLORS[mode], linewidth=2)
-    axes.plot(
-        x,
-        late["p99.9"],
-        marker="o",
-        markersize=8,
-        color=MODE_COLORS[mode],
-        markeredgecolor=SURFACE,
-        markeredgewidth=2,
-        label=mode if labeled else None,
+def heading(axes: Axes, top: float, scenario: str, worst: dict[str, list[float]]) -> None:
+    """Name a scenario above its bars, and how much lower coreward's worst wake was."""
+    title, detail = SCENARIO_TEXT.get(scenario, (scenario, ""))
+    left = axes.get_yaxis_transform()
+    title_y, detail_y = top - 1.55, top - 0.9
+    axes.text(0, title_y, title, transform=left, color=TEXT_PRIMARY, weight="bold", va="center")
+    axes.text(0, detail_y, detail, transform=left, color=TEXT_SECONDARY, va="center", fontsize=9)
+    if "released" in worst and "coreward" in worst:
+        ratio = max(worst["released"]) / max(worst["coreward"])
+        gain = f"coreward: {times_lower(ratio)} lower than default"
+        axes.text(1, title_y, gain, transform=left, color=TEXT_PRIMARY, ha="right", va="center")
+
+
+def period_line(axes: Axes) -> None:
+    """Mark the thread's period: a wake later than this missed the next one."""
+    axes.axvline(PERIOD_LINE_US, color=TEXT_SECONDARY, linewidth=1)
+    axes.text(
+        PERIOD_LINE_US * 1.1,
+        1,
+        "1 ms period: later than this misses a cycle",
+        transform=axes.get_xaxis_transform(),
+        color=TEXT_SECONDARY,
+        fontsize=9,
+        va="bottom",
+    )
+
+
+def subtitle(runs: Sequence[Run], worst: dict[str, dict[str, list[float]]]) -> str:
+    """Return where and how the numbers were taken, and how steady coreward was."""
+    host = runs[0].run["host"]["host"]
+    seconds = runs[0].run["plan"]["arm_seconds"]
+    every = [value for modes in worst.values() for value in modes.get("coreward", [])]
+    return (
+        f"{host}, real-time Linux. Each test ran {seconds:g} s, twice; bars show the worse run.\n"
+        f"coreward stayed between {duration(min(every))} and {duration(max(every))} in every run; "
+        "the Linux default varied widely from run to run."
     )
 
 
@@ -300,6 +400,19 @@ def row(arm: Report, label: str) -> list[str]:
     ]
 
 
+def build_text(plan: Report) -> str:
+    """Describe the coreward build a run used, when the run names one."""
+    build = plan.get("coreward")
+    return f" ({build})" if build else ""
+
+
+def load_text(plan: Report) -> str:
+    """Describe the load a run put on the machine."""
+    if (core := plan.get("busy_core")) is not None:
+        return f"a real-time spinner keeping shielded core {core} 100% busy"
+    return ", ".join(plan.get("load", [])) or "none"
+
+
 def table(run: Run) -> str:
     """Return the run's description and one row per arm as Markdown."""
     host, plan = run.run["host"], run.run["plan"]
@@ -311,16 +424,16 @@ def table(run: Run) -> str:
             f"{host['isolated'] or 'none'}, governor {', '.join(host['governors']) or 'none'}"
             f"{' (performance during the run)' if plan['performance'] else ''}"
         ),
-        f"- coreward program {host['coreward_program']}, config {host['coreward_config']}",
+        (
+            f"- coreward program {host['coreward_program']}{build_text(plan)}, "
+            f"config {host['coreward_config']}"
+        ),
         (
             f"- Probe `{plan['probe_name']}` every {plan['period_us']} µs, its rules on core "
             f"{plan['probe_core']}; {plan['arm_seconds']:g} s per arm, the first "
             f"{plan['guard_s']:g} s after each switch left out"
         ),
-        (
-            f"- Load: {', '.join(plan['load']) or 'none'}; interrupts counted on core "
-            f"{plan['probe_core']}"
-        ),
+        f"- Load: {load_text(plan)}; interrupts counted on core {plan['probe_core']}",
         "",
         "| " + " | ".join(COLUMNS) + " |",
         "|" + "---|" * len(COLUMNS),
@@ -329,7 +442,49 @@ def table(run: Run) -> str:
         "| " + " | ".join(row(arm, label)) + " |"
         for arm, label in zip(run.arms, run.labels(), strict=True)
     ]
+    if "other_shielded" in run.arms[0]:
+        lines += ["", *shielded_table(run)]
     return "\n".join(lines) + "\n"
+
+
+SHIELDED_COLUMNS: Final = (
+    "arm",
+    "daemon",
+    "audit every s",
+    "cache",
+    "expected audits",
+    "coreward CPU %",
+    "interrupts on idle shielded cores",
+    "interrupts on the busy shielded core",
+)
+
+
+def shielded_table(run: Run) -> list[str]:
+    """Return an overhead run's daemon settings and the interrupts on the other shielded cores."""
+
+    def counts(counted: Report | None) -> str:
+        if counted is None:
+            return ""
+        found = ", ".join(f"{key} {count}" for key, count in counted["interrupts"].items())
+        return f"{counted['cpus']}: {found or 0}"
+
+    lines = [
+        "| " + " | ".join(SHIELDED_COLUMNS) + " |",
+        "|" + "---|" * len(SHIELDED_COLUMNS),
+    ]
+    for arm, label in zip(run.arms, run.labels(), strict=True):
+        cells = [
+            label,
+            "running" if arm["daemon"] else "stopped",
+            "" if arm["audit_interval_s"] is None else f"{arm['audit_interval_s']:g}",
+            "yes" if arm["cache"] and arm["daemon"] else "no",
+            str(arm["expected_audits"]),
+            str(arm["collect"]["coreward_cpu_percent"] or ""),
+            counts(arm["other_shielded"]),
+            counts(arm.get("busy_core")),
+        ]
+        lines.append("| " + " | ".join(cells) + " |")
+    return lines
 
 
 def main(argv: list[str] | None = None) -> int:

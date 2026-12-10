@@ -1,0 +1,90 @@
+{
+  "host": {
+    "host": "14-core i5-13500E",
+    "kernel": "7.0.0-38-realtime",
+    "cmdline": "BOOT_IMAGE=/vmlinuz-7.0.0-38-realtime root=/dev/mapper/ubuntu--vg-ubuntu--lv ro quiet clocksource=tsc tsc=reliable nmi_watchdog=0 nosoftlockup isolcpus=domain,0-5 rcu_nocbs=0-5 nohz_full=0-5 irqaffinity=6-13 kthread_cpus=6-13 crashkernel=2G-4G:320M,4G-32G:512M,32G-64G:1024M,64G-128G:2048M,128G-:4096M",
+    "isolated": "0-5",
+    "cpu": "13th Gen Intel(R) Core(TM) i5-13500E",
+    "governors": [
+      "powersave"
+    ],
+    "coreward_mode": "released",
+    "coreward_program": "80b137be02e3ba51",
+    "coreward_config": "09235ff49a1189ff"
+  },
+  "plan": {
+    "scenario": "overhead-idle",
+    "arms": [
+      {
+        "name": "manual",
+        "daemon": false,
+        "audit_interval_s": 2.0,
+        "cache": false
+      },
+      {
+        "name": "coreward",
+        "daemon": true,
+        "audit_interval_s": 2.0,
+        "cache": false
+      },
+      {
+        "name": "fast-audit",
+        "daemon": true,
+        "audit_interval_s": 0.2,
+        "cache": false
+      },
+      {
+        "name": "cache",
+        "daemon": true,
+        "audit_interval_s": 2.0,
+        "cache": true
+      },
+      {
+        "name": "cache-fast",
+        "daemon": true,
+        "audit_interval_s": 0.2,
+        "cache": true
+      },
+      {
+        "name": "manual",
+        "daemon": false,
+        "audit_interval_s": 2.0,
+        "cache": false
+      }
+    ],
+    "live": true,
+    "performance": true,
+    "arm_seconds": 60.0,
+    "settle_s": 10.0,
+    "guard_s": 1.0,
+    "period_us": 1000,
+    "probe_name": "bench:probe",
+    "config": "bench/bench.toml",
+    "probe_core": 4,
+    "probe_priority": 70,
+    "shielded": "1-5",
+    "housekeeping": "6-13",
+    "cache_ways": 12,
+    "busy_core": 5,
+    "coreward": "main at 8a3693b, before the cache audit fix",
+    "load": []
+  },
+  "probe": {
+    "name": "bench:probe",
+    "tid": 1110332,
+    "period_us": 1000,
+    "timer_slack_ns": 1,
+    "start_ns": 1298219712185268,
+    "wakes": 371000,
+    "missed_periods": 0,
+    "lateness_us": {
+      "p50": 8.991,
+      "p90": 9.107,
+      "p99": 9.311,
+      "p99.9": 9.939,
+      "p99.99": 28.607,
+      "max": 33.336,
+      "mean": 8.943
+    }
+  }
+}
