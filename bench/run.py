@@ -44,6 +44,7 @@ PERIOD_US: Final = 1000
 SETTLE_S: Final = 10.0  # load running, no arm yet
 GUARD_S: Final = 1.0  # left out of each arm's numbers after its switch
 SERVICE: Final = "coreward"
+PROGRAM: Final = "coreward"  # the installed one, on PATH
 STREAM_BYTES: Final = 64 << 20  # well beyond any L3, so every copy goes to memory
 WINDOW_NS: Final = 100_000_000
 TAIL_S: Final = 1.0
@@ -102,14 +103,7 @@ class Plan:
 
     def workers(self) -> list[Worker]:
         """Return the load processes the scenario calls for, each with its core."""
-        if self.scenario is Scenario.IDLE:
-            return []
-        *spinning, streaming = sorted(self.cores.housekeeping)
-        workers: list[Worker] = [(_spin, core) for core in spinning]
-        workers.append((_stream, streaming))
-        if self.scenario is Scenario.INTRUDER:
-            workers.append((_spin, self.cores.probe))
-        return workers
+        return workers(self.scenario, self.cores)
 
 
 # Cores and load
@@ -129,6 +123,18 @@ def read_cores(config: Path) -> Cores:
     return Cores(probe=cpus.pop(), housekeeping=collect.parse_cpus(data["host"]["housekeeping"]))
 
 
+def workers(scenario: Scenario, cores: Cores) -> list[Worker]:
+    """Return the load processes a scenario calls for, each with its core."""
+    if scenario is Scenario.IDLE:
+        return []
+    *spinning, streaming = sorted(cores.housekeeping)
+    found: list[Worker] = [(_spin, core) for core in spinning]
+    found.append((_stream, streaming))
+    if scenario is Scenario.INTRUDER:
+        found.append((_spin, cores.probe))
+    return found
+
+
 def _spin(core: int) -> NoReturn:
     os.sched_setaffinity(0, {core})
     while True:
@@ -144,11 +150,11 @@ def _stream(core: int) -> NoReturn:
 
 
 @contextlib.contextmanager
-def load(workers: list[Worker]) -> Iterator[None]:
+def load(jobs: list[Worker]) -> Iterator[None]:
     """Keep the given load processes running while the block runs."""
     # fork, not the default start method, so the workers need no importable __main__
     context = multiprocessing.get_context("fork")
-    processes = [context.Process(target=work, args=(core,), daemon=True) for work, core in workers]
+    processes = [context.Process(target=work, args=(core,), daemon=True) for work, core in jobs]
     for process in processes:
         process.start()
     try:
@@ -204,9 +210,9 @@ def service_stopped() -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def bench_daemon(config: Path, log: Path) -> Iterator[None]:
+def bench_daemon(config: Path, log: Path, program: str = PROGRAM) -> Iterator[None]:
     """Run coreward with the bench config while the block runs, released when it ends."""
-    command = ["coreward", "run", "--config", str(config)]
+    command = [program, "run", "--config", str(config)]
     with (
         log.open("w", encoding="utf-8") as output,
         # Its own session, so a Ctrl-C reaches this script but not the daemon it must release
@@ -219,15 +225,15 @@ def bench_daemon(config: Path, log: Path) -> Iterator[None]:
             yield
         finally:
             try:
-                switch(config, "released")
+                switch(config, "released", program)
             finally:
                 daemon.terminate()
 
 
-def switch(config: Path, mode: str) -> float:
+def switch(config: Path, mode: str, program: str = PROGRAM) -> float:
     """Switch coreward's mode and return the milliseconds until the daemon confirmed it."""
     start = time.monotonic_ns()
-    command = ["coreward", "mode", mode, "--config", str(config)]
+    command = [program, "mode", mode, "--config", str(config)]
     done = subprocess.run(command, capture_output=True, text=True, check=False)
     if done.returncode != 0:
         raise RuntimeError(f"coreward mode {mode} failed: {done.stdout}{done.stderr}".strip())
@@ -299,7 +305,21 @@ def run_arms(plan: Plan, tid: int, origin_ns: int) -> list[Report]:
 
 def measure(plan: Plan, samples_path: Path) -> tuple[Report, list[Report]]:
     """Run the probe across every arm; return its summary and the arms."""
-    seconds = SETTLE_S + len(ARMS) * plan.arm_seconds + TAIL_S
+    return run_probe(
+        len(ARMS) * plan.arm_seconds,
+        samples_path,
+        lambda tid, origin_ns: run_arms(plan, tid, origin_ns),
+    )
+
+
+def run_probe(
+    arms_seconds: float, samples_path: Path, arms: Callable[[int, int], list[Report]]
+) -> tuple[Report, list[Report]]:
+    """Run the probe through the settling time and the arms; return its summary and the arms.
+
+    arms(tid, origin_ns) runs the arms from origin_ns on, the end of the settling time.
+    """
+    seconds = SETTLE_S + arms_seconds + TAIL_S
     command = [
         sys.executable,
         str(HERE / "probe.py"),
@@ -311,12 +331,11 @@ def measure(plan: Plan, samples_path: Path) -> tuple[Report, list[Report]]:
     ]
     launched_ns = time.monotonic_ns()
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as process:
-        tid = probe_tid(PROBE_NAME)
-        arms = run_arms(plan, tid, launched_ns + int(SETTLE_S * 1e9))
+        results = arms(probe_tid(PROBE_NAME), launched_ns + int(SETTLE_S * 1e9))
         output, _ = process.communicate()
     if process.returncode:
         raise subprocess.CalledProcessError(process.returncode, command)
-    return json.loads(output), arms
+    return json.loads(output), results
 
 
 def analyze(arms: list[Report], samples: probe.Samples) -> None:
@@ -387,13 +406,13 @@ def give_back(folder: Path) -> None:
         os.chown(path, int(uid), int(gid))
 
 
-def write_results(out: Path, plan: Plan, host: Report, probe_summary: Report) -> list[Report]:
+def write_results(out: Path, plan: Report, host: Report, probe_summary: Report) -> list[Report]:
     """Analyze the samples against the arms and write run.json, arms.json and timeline.json."""
     arms: list[Report] = json.loads((out / "arms.json").read_text(encoding="utf-8"))
     samples = probe.Samples.read(out / "samples.bin")
     analyze(arms, samples)
     write_json(out / "arms.json", arms)
-    write_json(out / "run.json", {"host": host, "plan": plan.describe(), "probe": probe_summary})
+    write_json(out / "run.json", {"host": host, "plan": plan, "probe": probe_summary})
     windows = probe.windows(samples, samples.targets[0], WINDOW_NS)
     write_json(
         out / "timeline.json",
@@ -407,6 +426,13 @@ def write_results(out: Path, plan: Plan, host: Report, probe_summary: Report) ->
         indent=None,  # thousands of numbers; one per line would triple the file
     )
     return arms
+
+
+def print_results(arms: list[Report], out: Path, line: Callable[[Report], str]) -> None:
+    """Print one line per arm and where the results are."""
+    for arm in arms:
+        print(line(arm))
+    print(f"results in {out}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -424,12 +450,10 @@ def main(argv: list[str] | None = None) -> int:
             probe_summary, arms = measure(plan, out / "samples.bin")
         # Written before analysis, so the raw arms survive if the analysis fails
         write_json(out / "arms.json", arms)
-        arms = write_results(out, plan, host, probe_summary)
+        arms = write_results(out, plan.describe(), host, probe_summary)
     finally:
         give_back(out)
-    for arm in arms:
-        print(summary(arm))
-    print(f"results in {out}")
+    print_results(arms, out, summary)
     return 0
 
 

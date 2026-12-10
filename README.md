@@ -2,23 +2,47 @@
 
 [![CI](https://github.com/COO-Utilities/coreward/actions/workflows/ci.yml/badge.svg)](https://github.com/COO-Utilities/coreward/actions/workflows/ci.yml)
 
-Keeps timing-critical threads on shielded CPU cores with a fixed real-time priority, routes
-interrupts away from those cores, and gives each placed core its own share of L3 cache. A host
-has named modes; exactly one is active.
+coreward keeps timing-critical threads on time. It moves each named thread onto its own
+isolated CPU core at a real-time priority, sends interrupts to other cores, and can reserve part
+of the L3 cache for it. Applications only name their threads; one host config file,
+`/etc/coreward/coreward.toml`, says where each name runs.
 
-An application only names its threads; the host config, `/etc/coreward/coreward.toml`, says
-where each named thread runs. No code changes beyond naming, and no dependency on coreward.
+## What it does for a thread
 
-Status: in use on a 14-core Intel host with a real-time kernel, where thread placement and
-interrupt routing have been tested end to end. Cache partitioning is covered by tests but has
-not yet run on hardware.
+![Worst wake-up delay of a 1 ms thread: Linux default, pinned with taskset, and coreward, on a quiet machine, a busy machine, and a busy machine with a stray process](docs/results/i5-13500e-2026-12-09/summary.svg)
 
-**Measured:** on that host, a thread woken every 1 ms stayed within 24 µs of its deadline in every
-run with coreward's placement. Without it, the same thread under load woke up to 19.8 ms late;
-pinned to an isolated core but sharing it with a busy process, up to 0.84 ms.
+**What was tested:** one thread that must wake every 1 ms, on a 14-core Intel i5-13500E with a
+real-time Linux kernel. It was measured for 60 s in each of three situations and three
+placements, and every test was run twice.
+
+- **With coreward**, the thread was never more than 24 µs late, whatever the rest of the machine
+  was doing.
+- **Without it**, the same thread woke up to 19.8 ms late on a busy machine, missing up to 359
+  cycles a minute. Pinning it with `taskset` fixes that until another process lands on its core:
+  then it stalls for up to 0.84 ms.
+
+## What coreward itself costs
+
+**What was tested:** the same thread, placed by hand so nothing about it changes, measured for
+60 s with the daemon stopped and then running. Another shielded core ran a busy loop, as a
+spinning camera thread would.
+
+| | Daemon stopped | Daemon running | Running, with cache ways reserved |
+|---|---|---|---|
+| Thread's delay, 1 wake in 1,000 is later | 12.4 µs | 12.4 µs | 12.3 µs |
+| Thread's worst delay | 14.7 µs | 14.7 µs | 17.0 µs |
+| Interrupts on the other shielded cores | 0 | 0 | 0 |
+| CPU used by coreward | none | 1.0 % of one housekeeping core | 1.0 % of one housekeeping core |
+
+coreward runs only on the housekeeping cores, at normal priority, and checks every placement
+every 2 s. Checking ten times as often costs about 9 % of one core; the thread's worst delay stayed
+within 2 µs of the stopped daemon's.
+
 [Method, data and limits](docs/results.md).
 
-![Wake lateness per load and mode](docs/results/i5-13500e-2026-12-09/summary.svg)
+Status: in use on a 14-core Intel host with a real-time kernel, where thread placement and
+interrupt routing have been tested end to end. Cache partitioning has run on that host in the
+cost measurements above; what it does for a thread has not been measured yet.
 
 **Contents:** [Why](#why) · [Terms](#terms) · [Quickstart](#quickstart) ·
 [Config](#config) · [Modes](#modes) · [Commands](#commands) ·
