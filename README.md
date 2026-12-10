@@ -355,6 +355,9 @@ sudo systemctl daemon-reload
 - Cache is written through Intel's L3 allocation MSRs (`IA32_L3_QOS_MASK_n` at `0xC90+n`,
   `IA32_PQR_ASSOC` at `0xC8F`), which also works on some CPUs that do not advertise CAT, plus the
   integrated GPU's mask (`0x18B0`) where there is one. It needs root and the `msr` module.
+  Reaching a register on another core runs code on that core, so the shared masks go through the
+  lowest housekeeping core, and each core's class is read only on a mode switch. Audits take it to
+  be what coreward set; a reboot, the one thing that resets it, also restarts coreward.
 - `/proc` shows kernel thread names in full on recent kernels; user thread names are cut to 15
   bytes, which is why rules with a `unit` are limited to 15.
 

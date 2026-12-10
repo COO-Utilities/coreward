@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from conftest import BASE, EXAMPLE, ConfigWriter
+from conftest import BASE, EXAMPLE, HOUSEKEEPING, ConfigWriter
 from coreward.config import (
     RELEASED,
     ConfigError,
@@ -208,3 +208,7 @@ def test_no_cache_ways_leaves_everything_to_class_0() -> None:
 def test_class_0_always_keeps_a_way() -> None:
     with pytest.raises(ValueError, match="no cache way for class 0"):
         cache_layout(Mode("full", "x", cache_ways={2: 6, 3: 6}), total_ways=12)
+
+
+def test_package_registers_go_through_the_lowest_housekeeping_core() -> None:
+    assert load(EXAMPLE).host.package_core == min(HOUSEKEEPING)

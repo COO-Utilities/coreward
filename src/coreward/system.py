@@ -153,6 +153,18 @@ MsrWriter = Callable[[int, int, int], None]  # (core, address, value); raises OS
 Report = dict[str, Any]
 
 
+class CacheRead(StrEnum):
+    """Which cache registers a snapshot reads.
+
+    Reading a register on another core runs code on that core, so the per-core class registers,
+    one on every core, are read only when there is reason to.
+    """
+
+    NONE = "none"  # the cache is left alone
+    SHARED = "shared"  # the package-wide way masks only, through a housekeeping core
+    ALL = "all"  # the way masks and every core's class register
+
+
 @dataclass(frozen=True)
 class Snapshot:
     """Everything coreward manages, read at one moment.
@@ -167,14 +179,16 @@ class Snapshot:
     isolated: frozenset[int] | None = None
 
 
-def read_snapshot(host: Host, root: Path = ROOT) -> Snapshot:
-    """Read everything coreward manages on this host."""
+def read_snapshot(host: Host, root: Path = ROOT, cache_read: CacheRead = CacheRead.ALL) -> Snapshot:
+    """Read everything coreward manages on this host, and the cache registers asked for."""
     cpu = root / "sys/devices/system/cpu"
     cache = None
-    if host.cache_ways is not None:
+    if host.cache_ways is not None and cache_read is not CacheRead.NONE:
+        cores = _read_cpus(cpu / "online") if cache_read is CacheRead.ALL else frozenset()
         # One class per shielded core plus class 0 is the most a mode can use
-        cores = _read_cpus(cpu / "online")
-        cache = read_cache(msr_reader(root), cores, classes=len(host.shielded) + 1)
+        cache = read_cache(
+            msr_reader(root), host.package_core, cores, classes=len(host.shielded) + 1
+        )
     return Snapshot(
         threads=tuple(read_threads(root)),
         irqs=tuple(read_irqs(root)),
@@ -325,14 +339,18 @@ def read_irqs(root: Path = ROOT) -> list[Irq]:
 # Cache
 
 
-def read_cache(read_msr: MsrReader, cores: Iterable[int], classes: int) -> Registers | None:
+def read_cache(
+    read_msr: MsrReader, package_core: int, cores: Iterable[int], classes: int
+) -> Registers | None:
     """Read the cache registers, or return None if they cannot be read (no root, no msr module).
 
-    The iGPU mask is included only on CPUs that have one (integrated graphics).
+    The way masks and the iGPU mask are the same on every core, so they are read on
+    package_core; the class register of each of cores is read on that core. The iGPU mask is
+    included only on CPUs that have one (integrated graphics).
     """
     try:
         values = {
-            Register(RegisterKind.WAY_MASK, clos): read_msr(0, WAY_MASK_MSR + clos)
+            Register(RegisterKind.WAY_MASK, clos): read_msr(package_core, WAY_MASK_MSR + clos)
             for clos in range(classes)
         }
         values |= {
@@ -343,7 +361,7 @@ def read_cache(read_msr: MsrReader, cores: Iterable[int], classes: int) -> Regis
         return None
     # Reading a register the CPU lacks fails, which here just means there is no iGPU
     with contextlib.suppress(OSError):
-        values[Register(RegisterKind.IGPU_MASK)] = read_msr(0, IGPU_MASK_MSR)
+        values[Register(RegisterKind.IGPU_MASK)] = read_msr(package_core, IGPU_MASK_MSR)
     return MappingProxyType(values)
 
 
@@ -379,16 +397,21 @@ def set_irq(number: int, cpus: frozenset[int], root: Path = ROOT) -> None:
         file.write(f"{format_cpus(cpus)}\n")
 
 
-def write_cache(writes: Registers, read_msr: MsrReader, write_msr: MsrWriter) -> None:
-    """Write cache registers, way masks first so that no core joins a class before its mask."""
+def write_cache(
+    writes: Registers, package_core: int, read_msr: MsrReader, write_msr: MsrWriter
+) -> None:
+    """Write cache registers, way masks first so that no core joins a class before its mask.
+
+    The way masks and the iGPU mask are written on package_core, each class on its own core.
+    """
     for register, value in sorted(
         writes.items(), key=lambda item: item[0].kind is RegisterKind.CORE_CLASS
     ):
         match register.kind:
             case RegisterKind.WAY_MASK:
-                write_msr(0, WAY_MASK_MSR + register.index, value)
+                write_msr(package_core, WAY_MASK_MSR + register.index, value)
             case RegisterKind.IGPU_MASK:
-                write_msr(0, IGPU_MASK_MSR, value)
+                write_msr(package_core, IGPU_MASK_MSR, value)
             case RegisterKind.CORE_CLASS:
                 # The low 32 bits hold the core's monitoring id, which is not ours to change
                 current = read_msr(register.index, CORE_CLASS_MSR)
@@ -411,9 +434,9 @@ class LiveSystem:
 
     root: Path = ROOT
 
-    def snapshot(self, host: Host) -> Snapshot:
-        """Read everything coreward manages."""
-        return read_snapshot(host, self.root)
+    def snapshot(self, host: Host, cache_read: CacheRead) -> Snapshot:
+        """Read everything coreward manages, and the cache registers asked for."""
+        return read_snapshot(host, self.root, cache_read)
 
     def thread(self, tid: int) -> Thread | None:
         """Read one thread, or return None if it has exited."""
@@ -431,9 +454,9 @@ class LiveSystem:
         """Route one interrupt."""
         set_irq(number, cpus, self.root)
 
-    def write_cache(self, writes: Registers) -> None:
-        """Write cache registers."""
-        write_cache(writes, msr_reader(self.root), msr_writer(self.root))
+    def write_cache(self, writes: Registers, package_core: int) -> None:
+        """Write cache registers, the package-wide ones on package_core."""
+        write_cache(writes, package_core, msr_reader(self.root), msr_writer(self.root))
 
     def read_status(self) -> Report | None:
         """Return the status last published, from before a restart, if this user wrote it."""

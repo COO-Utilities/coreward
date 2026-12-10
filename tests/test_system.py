@@ -8,7 +8,8 @@ from dataclasses import replace
 
 import pytest
 
-from conftest import EXAMPLE, FakeHost
+from conftest import EXAMPLE, HOUSEKEEPING, FakeHost
+from coreward import system
 from coreward.config import Policy, load
 from coreward.system import (
     CN_IDX_PROC,
@@ -17,6 +18,7 @@ from coreward.system import (
     PROC_EVENT_COMM,
     RUNTIME_FILE_LIMIT,
     WAY_MASK_MSR,
+    CacheRead,
     Irq,
     LiveSystem,
     Placement,
@@ -42,6 +44,7 @@ from coreward.system import (
 )
 
 HOST = load(EXAMPLE).host
+PACKAGE = min(HOUSEKEEPING)
 KERNEL_FLAGS = 0x00208040
 PR_SET_NAME = 15
 
@@ -111,13 +114,17 @@ def test_interrupts_with_handlers_are_read_in_order(fake_host: FakeHost) -> None
 
 def test_cache_registers_are_read() -> None:
     values = {
-        (0, WAY_MASK_MSR): 0x03F,
-        (0, WAY_MASK_MSR + 1): 0xE00,
-        (0, IGPU_MASK_MSR): 0x1,
+        (PACKAGE, WAY_MASK_MSR): 0x03F,
+        (PACKAGE, WAY_MASK_MSR + 1): 0xE00,
+        (PACKAGE, IGPU_MASK_MSR): 0x1,
         (0, CORE_CLASS_MSR): 0,
         (2, CORE_CLASS_MSR): (1 << 32) | 5,  # the low bits are a monitoring id
     }
-    assert read_cache(lambda core, address: values[core, address], cores=[0, 2], classes=2) == {
+
+    def read(core: int, address: int) -> int:
+        return values[core, address]
+
+    assert read_cache(read, PACKAGE, cores=[0, 2], classes=2) == {
         Register(RegisterKind.WAY_MASK, 0): 0x03F,
         Register(RegisterKind.WAY_MASK, 1): 0xE00,
         Register(RegisterKind.IGPU_MASK): 0x1,
@@ -146,7 +153,7 @@ def test_cpu_without_an_igpu_has_no_igpu_register() -> None:
             raise OSError(5, "Input/output error")
         return values[core, address]
 
-    assert read_cache(read, cores=[0], classes=1) == {
+    assert read_cache(read, 0, cores=[0], classes=1) == {
         Register(RegisterKind.WAY_MASK, 0): 0x03F,
         Register(RegisterKind.CORE_CLASS, 0): 0,
     }
@@ -156,7 +163,7 @@ def test_unreadable_cache_is_none() -> None:
     def denied(core: int, address: int) -> int:
         raise PermissionError(f"core {core} register {address:#x}")
 
-    assert read_cache(denied, cores=[0], classes=2) is None
+    assert read_cache(denied, 0, cores=[0], classes=2) is None
 
 
 def test_snapshot_reads_isolation_and_skips_cache_without_host_cache(fake_host: FakeHost) -> None:
@@ -164,6 +171,25 @@ def test_snapshot_reads_isolation_and_skips_cache_without_host_cache(fake_host: 
     snapshot = read_snapshot(replace(HOST, cache_ways=None), fake_host.root)
     assert (snapshot.isolated, snapshot.cache) == (frozenset(range(1, 6)), None)
     assert read_snapshot(HOST, fake_host.root).cache is None
+
+
+def test_snapshot_reads_class_registers_only_when_asked(
+    fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read: list[tuple[int, int]] = []
+
+    def reader(core: int, address: int) -> int:
+        read.append((core, address))
+        return 0
+
+    monkeypatch.setattr(system, "msr_reader", lambda root: reader)
+    assert read_snapshot(HOST, fake_host.root, CacheRead.NONE).cache is None
+    assert not read
+    read_snapshot(HOST, fake_host.root, CacheRead.SHARED)
+    assert {core for core, _ in read} == {PACKAGE}
+    read.clear()
+    read_snapshot(HOST, fake_host.root, CacheRead.ALL)
+    assert {core for core, address in read if address == CORE_CLASS_MSR} == set(range(14))
 
 
 def test_requests_are_told_apart_even_when_repeated(fake_host: FakeHost) -> None:
@@ -249,12 +275,12 @@ def test_cache_writes_masks_before_classes_and_keeps_monitoring_ids() -> None:
         Register(RegisterKind.WAY_MASK, 2): 0x180,
         Register(RegisterKind.IGPU_MASK): 0x03F,
     }
-    write_cache(writes, lambda core, address: registers[core, address], write)
+    write_cache(writes, PACKAGE, lambda core, address: registers[core, address], write)
     assert order[-1] == (3, CORE_CLASS_MSR)
     assert registers == {
         (3, CORE_CLASS_MSR): 2 << 32 | 7,
-        (0, WAY_MASK_MSR + 2): 0x180,
-        (0, IGPU_MASK_MSR): 0x03F,
+        (PACKAGE, WAY_MASK_MSR + 2): 0x180,
+        (PACKAGE, IGPU_MASK_MSR): 0x03F,
     }
 
 
@@ -322,12 +348,12 @@ def test_live_system_reads_and_writes_under_its_root(fake_host: FakeHost) -> Non
     fake_host.irq(205, "nic", "1")
     (fake_host.root / "run/coreward").mkdir(parents=True)
     live = LiveSystem(fake_host.root)
-    assert [thread.tid for thread in live.snapshot(HOST).threads] == [7]
+    assert [thread.tid for thread in live.snapshot(HOST, CacheRead.ALL).threads] == [7]
     assert live.thread(7) is not None and live.request() is None
     live.set_irq(205, frozenset({6}))
     live.write_status({"mode": "x"})
     assert live.read_status() == {"mode": "x"}
     with pytest.raises(FileNotFoundError):
-        live.write_cache({Register(RegisterKind.IGPU_MASK): 1})
+        live.write_cache({Register(RegisterKind.IGPU_MASK): 1}, PACKAGE)
     with pytest.raises(ProcessLookupError):
         live.set_thread(2**22 + 1, Placement(None, Policy.OTHER, 0))

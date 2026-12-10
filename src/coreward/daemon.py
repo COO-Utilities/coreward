@@ -49,6 +49,7 @@ from coreward.plan import (
     plan_thread,
 )
 from coreward.system import (
+    CacheRead,
     EventsLost,
     Placement,
     Register,
@@ -78,8 +79,8 @@ JOURNAL_PRIORITIES: Final = {
 class System(Protocol):
     """What the daemon reads from and changes on the host; LiveSystem is the real one."""
 
-    def snapshot(self, host: Host) -> Snapshot:
-        """Read everything coreward manages."""
+    def snapshot(self, host: Host, cache_read: CacheRead) -> Snapshot:
+        """Read everything coreward manages, and the cache registers asked for."""
 
     def thread(self, tid: int) -> Thread | None:
         """Read one thread, or return None if it has exited."""
@@ -93,8 +94,8 @@ class System(Protocol):
     def set_irq(self, number: int, cpus: frozenset[int]) -> None:
         """Route one interrupt."""
 
-    def write_cache(self, writes: Registers) -> None:
-        """Write cache registers."""
+    def write_cache(self, writes: Registers, package_core: int) -> None:
+        """Write cache registers, the package-wide ones on package_core."""
 
     def read_status(self) -> Report | None:
         """Return the status last published; raise ValueError if it cannot be trusted."""
@@ -183,11 +184,19 @@ class Daemon:
             self._active = replace(current, request=request)
             message = f"cannot apply mode {name!r} ({error}); staying in {current.mode.name}"
             self._problems.event(Problem(Level.ERROR, Code.CONFIG_INVALID, "config", message))
-        self._audit()
+        self._audit(switching=True)
 
-    def _audit(self) -> None:
-        host = self._active.config.host
-        result = plan(self._active.mode, host, self._system.snapshot(host), self._held)
+    def _audit(self, *, switching: bool = False) -> None:
+        host, mode, held = self._active.config.host, self._active.mode, self._held.cache
+        cache_read = _cache_read(mode, held, switching=switching)
+        snapshot = self._system.snapshot(host, cache_read)
+        if cache_read is CacheRead.SHARED and held is not None and snapshot.cache is not None:
+            # The class registers were not read: take them to be what coreward set
+            classes = {
+                key: value for key, value in held.items() if key.kind is RegisterKind.CORE_CLASS
+            }
+            snapshot = replace(snapshot, cache=MappingProxyType(classes | dict(snapshot.cache)))
+        result = plan(mode, host, snapshot, self._held)
         self._held, failures = self._apply(result)
         self._problems.audit([*result.problems, *failures])
         self._next_audit = self._clock() + host.audit_interval_s
@@ -238,7 +247,7 @@ class Daemon:
             case IrqChange():
                 self._system.set_irq(change.irq.number, change.cpus)
             case CacheChange():
-                self._system.write_cache(change.writes)
+                self._system.write_cache(change.writes, self._active.config.host.package_core)
 
     def _report(self, change: Change, named_ns: int | None) -> None:
         if change.code is Code.DRIFT:
@@ -336,6 +345,17 @@ class Problems:
 
 
 # Helpers
+
+
+def _cache_read(mode: Mode, held: Registers | None, *, switching: bool) -> CacheRead:
+    # Reading a core's class register interrupts that core. Only coreward writes it, and a
+    # reboot that resets it also restarts coreward, so it is read on a switch or while coreward
+    # has set nothing yet, and otherwise taken as set
+    if not mode.cache_ways and held is None:
+        return CacheRead.NONE
+    if switching or held is None:
+        return CacheRead.ALL
+    return CacheRead.SHARED
 
 
 def _load_valid(path: Path) -> Config:
