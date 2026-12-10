@@ -13,7 +13,10 @@ as a camera thread that spins would, and counts its interrupts on their own.
 --irq-core adds an arm that routes the interrupts of bench.toml's interrupt rules to that one
 core instead of all housekeeping cores. Every arm then also records where those interrupts
 fired, their handler threads' CPU time, NET_RX softirqs per core and how busy the receiving
-cores were. The bench makes no traffic: run it while the device is in use.
+cores were. The bench makes no traffic: run it while the device is in use. Before anything is
+stopped it counts the device's interrupts for a moment and refuses to run below --min-irq-rate,
+so an idle device does not waste a run (a network card fires a few status interrupts a second
+with no traffic at all).
 
 --coreward runs a given coreward program instead of the installed one, to measure a change
 before it is installed.
@@ -52,6 +55,9 @@ MODE: Final = "coreward"  # the bench.toml mode that places the probe
 USUAL_AUDIT_S: Final = 2.0  # coreward's default
 FAST_AUDIT_S: Final = 0.2  # ten times as often, to make any effect of the audit easier to see
 PROBE_CACHE_WAYS: Final = 2
+TRAFFIC_CHECK_S: Final = 2.0
+# Above the ~45/s an idle ConnectX port fires for status events, below a streaming camera's ~1000/s
+MIN_IRQ_RATE: Final = 100.0
 
 
 @dataclass(frozen=True)
@@ -304,6 +310,16 @@ def device_of(plan: Plan) -> tuple[list[str], list[int]]:
     return keys, collect.handler_threads(keys)
 
 
+def device_rate(patterns: tuple[str, ...], seconds: float = TRAFFIC_CHECK_S) -> float:
+    """Return how many interrupts per second the device fires now, on all cores together."""
+    before = collect.read_interrupts()
+    time.sleep(seconds)
+    after = collect.read_interrupts()
+    keys = collect.device_interrupts(after, patterns)
+    fired = sum(sum(after[key]) - sum(before[key]) for key in keys if key in before)
+    return fired / seconds
+
+
 def _interrupts(delta: Report) -> Report:
     return {"cpus": delta["cpus"], "interrupts": delta["interrupts"]}
 
@@ -354,6 +370,12 @@ def parse_plan(argv: list[str] | None) -> tuple[Plan, Path]:
         help="add an arm routing the config's interrupt rules to this one core, and measure them",
     )
     parser.add_argument(
+        "--min-irq-rate",
+        type=float,
+        default=MIN_IRQ_RATE,
+        help="with --irq-core, the device interrupts per second needed to start; 0 skips the check",
+    )
+    parser.add_argument(
         "--coreward", default=run.PROGRAM, help="coreward program to run; default the installed"
     )
     parser.add_argument("--performance", action="store_true", help="performance governor")
@@ -379,6 +401,12 @@ def parse_plan(argv: list[str] | None) -> tuple[Plan, Path]:
         if args.irq_core not in (shielded | cores.housekeeping) - {cores.probe, args.busy_core}:
             parser.error(
                 "--irq-core must be a shielded or housekeeping core, not the probe's or busy"
+            )
+        live_check = not args.dry_run and args.min_irq_rate
+        if live_check and (rate := device_rate(patterns)) < args.min_irq_rate:
+            parser.error(
+                f"the device fires {rate:.0f} interrupts/s, under --min-irq-rate "
+                f"{args.min_irq_rate:g}: start its traffic first"
             )
     plan = Plan(
         scenario=args.scenario,

@@ -209,7 +209,8 @@ For `overhead.py`, `--cache-ways` is the number of ways in the host's L3 (0 leav
 arms) and `--busy-core` a shielded core other than the probe's. `--irq-core 13` adds an arm that
 routes `bench.toml`'s interrupt rule to core 13 alone, and makes every arm record where those
 interrupts fired and what they cost the cores that took them. It makes no traffic of its own:
-run it while the device is in use.
+run it while the device is in use. It refuses to start while the device fires fewer than 100
+interrupts a second (`--min-irq-rate`), since a network card fires a few with no traffic at all.
 
 `run.py` stops `coreward.service` if it is running (it must be in `released`), runs its own
 daemon with `bench.toml`, and on every exit, including Ctrl-C, switches back to `released` and
