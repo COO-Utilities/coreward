@@ -25,6 +25,7 @@ from coreward.daemon import (
 )
 from coreward.plan import DRIFT_LIMIT, DRIFT_WINDOW_S, Held, HeldThread
 from coreward.system import (
+    CacheRead,
     EventsLost,
     Irq,
     Placement,
@@ -42,7 +43,8 @@ from coreward.system import (
 HOST = load(EXAMPLE).host
 
 
-class FakeSystem:
+# One attribute per kind of host state, plus what the daemon asked of it
+class FakeSystem:  # pylint: disable=too-many-instance-attributes
     """An in-memory host that the daemon reads and changes; failures are set per item."""
 
     def __init__(self, *threads: Thread) -> None:
@@ -55,15 +57,30 @@ class FakeSystem:
         self.status: Report | None = None
         self.status_error: UnsafeFileError | None = None
         self.failures: dict[str, OSError] = {}
+        self.cache_reads: list[CacheRead] = []
+        self.package_cores: set[int] = set()
 
-    def snapshot(self, host: Host) -> Snapshot:
-        """Return everything, with the host's shielded cores isolated."""
+    def snapshot(self, host: Host, cache_read: CacheRead) -> Snapshot:
+        """Return everything, with the host's shielded cores isolated, and the cache asked for."""
+        self.cache_reads.append(cache_read)
         return Snapshot(
             tuple(self.threads.values()),
             tuple(self.irqs.values()),
-            MappingProxyType(dict(self.cache)),
+            self._cache(cache_read),
             isolated=host.shielded,
         )
+
+    def _cache(self, cache_read: CacheRead) -> Registers | None:
+        if cache_read is CacheRead.NONE:
+            return None
+        if cache_read is CacheRead.SHARED:
+            shared = {
+                register: value
+                for register, value in self.cache.items()
+                if register.kind is not RegisterKind.CORE_CLASS
+            }
+            return MappingProxyType(shared)
+        return MappingProxyType(dict(self.cache))
 
     def thread(self, tid: int) -> Thread | None:
         """Return one thread, or None if there is none."""
@@ -91,9 +108,10 @@ class FakeSystem:
         self._fail(str(self.irqs[number]))
         self.irqs[number] = replace(self.irqs[number], cpus=cpus)
 
-    def write_cache(self, writes: Registers) -> None:
-        """Write cache registers."""
+    def write_cache(self, writes: Registers, package_core: int) -> None:
+        """Write cache registers, noting the core the package-wide ones went through."""
         self._fail("cache")
+        self.package_cores.add(package_core)
         self.cache |= writes
 
     def read_status(self) -> Report | None:
@@ -191,6 +209,39 @@ def test_a_request_switches_mode_and_releases_what_it_no_longer_covers() -> None
     assert system.cache[Register(RegisterKind.CORE_CLASS, 2)] == 0
     assert system.status is not None
     assert (system.status["mode"], system.status["request"]) == ("engineering", [1, 2])
+
+
+def test_audits_read_core_classes_only_on_a_switch() -> None:
+    clock = Clock()
+    system = FakeSystem(make_thread("cam:acq", 501), make_thread("track:loop", 601))
+    daemon = started(system, clock)
+    assert system.cache_reads == [CacheRead.ALL]
+    assert system.package_cores == {min(HOUSEKEEPING)}
+    # A way mask that drifts is put back; a class register is taken as set until a switch
+    system.cache[Register(RegisterKind.WAY_MASK, 1)] = ALL_WAYS
+    system.cache[Register(RegisterKind.CORE_CLASS, 2)] = 0
+    clock.now += HOST.audit_interval_s
+    daemon.tick(FakeEvents())
+    assert system.cache_reads[-1] is CacheRead.SHARED
+    assert system.cache[Register(RegisterKind.WAY_MASK, 1)] != ALL_WAYS
+    assert system.cache[Register(RegisterKind.CORE_CLASS, 2)] == 0
+    system.requested = Request("tracking", (1, 2))
+    daemon.tick(FakeEvents())
+    assert system.cache_reads[-1] is CacheRead.ALL
+    assert system.cache[Register(RegisterKind.CORE_CLASS, 2)] == 1
+
+
+def test_a_mode_without_cache_reads_no_cache_registers() -> None:
+    clock = Clock()
+    system = FakeSystem(make_thread("cam:acq", 501))
+    daemon = started(system, clock)
+    system.requested = Request("released", (1, 2))
+    daemon.tick(FakeEvents())
+    assert system.cache_reads[-1] is CacheRead.ALL  # to give back what tracking set
+    assert system.cache[Register(RegisterKind.CORE_CLASS, 2)] == 0
+    clock.now += HOST.audit_interval_s
+    daemon.tick(FakeEvents())
+    assert system.cache_reads[-1] is CacheRead.NONE
 
 
 UNKNOWN_UID = 3_999_999_999
@@ -402,6 +453,9 @@ def test_a_failed_cache_write_is_an_error_and_a_vanished_thread_is_not(
     daemon = started(system, clock)
     assert lines(logs, logging.ERROR)[0].startswith("[cache-failed] cache: cannot write")
     assert system.status is not None and system.status["held"]["cache"] is None
+    clock.now += HOST.audit_interval_s
+    daemon.tick(FakeEvents())
+    assert system.cache_reads[-1] is CacheRead.ALL  # nothing held yet, so every register
     system.threads[501] = replace(system.threads[501], cpus=frozenset({9}))
     system.failures["cam:acq tid 501"] = ProcessLookupError(501)
     clock.now += HOST.audit_interval_s

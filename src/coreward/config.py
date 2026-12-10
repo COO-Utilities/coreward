@@ -85,6 +85,15 @@ class Host:
     audit_interval_s: float = DEFAULT_AUDIT_INTERVAL_S
     interrupts: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
 
+    @property
+    def package_core(self) -> int:
+        """Return the core through which the cache's package-wide registers are reached.
+
+        Reading or writing a register on another core runs code on that core, so this is a
+        housekeeping core: reaching the way masks never interrupts an isolated one.
+        """
+        return min(self.housekeeping)
+
 
 @dataclass(frozen=True)
 class Config:

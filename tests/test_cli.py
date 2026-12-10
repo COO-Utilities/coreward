@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import EXAMPLE, ConfigWriter, FakeHost
+from conftest import EXAMPLE, HOUSEKEEPING, ConfigWriter, FakeHost
 from coreward import __version__, cli, system
 from coreward.cli import ExitCode, main
 from coreward.system import (
@@ -142,8 +142,9 @@ def test_status_shows_the_cache_when_its_registers_can_be_read(
     capsys: pytest.CaptureFixture[str], fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     masks = [0x03F, 0xE00, 0x180, 0x040, 0xFFF, 0xFFF]
-    values = {(0, WAY_MASK_MSR + clos): mask for clos, mask in enumerate(masks)}
-    values[0, IGPU_MASK_MSR] = 0x03F
+    package = min(HOUSEKEEPING)
+    values = {(package, WAY_MASK_MSR + clos): mask for clos, mask in enumerate(masks)}
+    values[package, IGPU_MASK_MSR] = 0x03F
     values |= {(core, CORE_CLASS_MSR): {2: 1, 3: 2, 4: 3}.get(core, 0) << 32 for core in range(14)}
     monkeypatch.setattr(
         system, "msr_reader", lambda root: lambda core, address: values[core, address]
