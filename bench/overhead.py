@@ -6,13 +6,18 @@ every arm, so its placement never changes. The arms differ only in the daemon: n
 running at its usual audit, auditing ten times as often, and, with --cache-ways, the same two
 with the cache in the config, which makes every audit read the cache registers of every core.
 Interrupts are counted on the probe's core and on the other shielded cores, which run nothing,
-so anything that reaches them while the daemon runs is the daemon's doing.
+so anything that reaches them while the daemon runs is the daemon's doing. An idle core can be
+woken without an interrupt being counted, so --busy-core keeps one shielded core busy at fifo,
+as a camera thread that spins would, and counts its interrupts on their own.
+
+--coreward runs a given coreward program instead of the installed one, to measure a change
+before it is installed.
 
 Needs root: it stops coreward.service for the run and starts a daemon per arm with a variant of
 bench.toml (audit interval and cache are host settings, so each arm needs its own daemon).
 Every exit path switches the daemon to released, stops it, and starts the service again.
 
-    sudo python3 overhead.py --cache-ways 12 --performance
+    sudo python3 overhead.py --cache-ways 12 --busy-core 5 --performance
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import functools
 import os
 import shutil
 import socket
@@ -30,7 +36,7 @@ import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, NoReturn
 
 import collect
 import run
@@ -76,6 +82,8 @@ class Plan:  # pylint: disable=too-many-instance-attributes
     shielded: frozenset[int]
     priority: int
     cache_ways: int  # the host's L3 ways; 0 leaves out the cache arms
+    busy_core: int | None
+    program: str
 
     @property
     def arms(self) -> tuple[Arm, ...]:
@@ -100,11 +108,30 @@ class Plan:  # pylint: disable=too-many-instance-attributes
             "shielded": collect.format_cpus(self.shielded),
             "housekeeping": collect.format_cpus(self.cores.housekeeping),
             "cache_ways": self.cache_ways,
+            "busy_core": self.busy_core,
+            "coreward": self.program,
             "load": [
                 f"{worker.__name__.strip('_')} {core}"
                 for worker, core in run.workers(self.scenario, self.cores)
             ],
         }
+
+    def workers(self) -> list[run.Worker]:
+        """Return the scenario's load and, if asked for, the busy shielded core."""
+        found = run.workers(self.scenario, self.cores)
+        if self.busy_core is not None:
+            # Real-time only when live: a dry run has no root
+            spin = functools.partial(_spin_at, priority=self.priority if self.live else 0)
+            found.append((spin, self.busy_core))
+        return found
+
+
+def _spin_at(core: int, priority: int) -> NoReturn:
+    os.sched_setaffinity(0, {core})
+    if priority:
+        os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(priority))
+    while True:
+        pass
 
 
 # Configs: bench.toml with the arm's host settings
@@ -150,10 +177,10 @@ def write_configs(out: Path, plan: Plan) -> dict[str, Path]:
                 arm_config(base, arm, plan.cache_ways, plan.cores.probe), encoding="utf-8"
             )
             configs[arm.name] = path
-    if shutil.which("coreward") is not None:
+    if shutil.which(plan.program) is not None:
         for path in configs.values():
             done = subprocess.run(
-                ["coreward", "check", "--config", str(path)],
+                [plan.program, "check", "--config", str(path)],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -188,8 +215,8 @@ def run_arms(
             if plan.live and arm.daemon:
                 config = configs[arm.name]
                 log = out / f"daemon-{index}-{arm.name}.log"
-                stack.enter_context(run.bench_daemon(config, log))
-                switch_ms = run.switch(config, MODE)
+                stack.enter_context(run.bench_daemon(config, log, plan.program))
+                switch_ms = run.switch(config, MODE, plan.program)
             measured = measure_arm(plan, arm, tid, start_ns + arm_ns)
         results.append({"arm": arm.name, "start_ns": start_ns, "switch_ms": switch_ms, **measured})
     return results
@@ -205,7 +232,8 @@ def measure_arm(plan: Plan, arm: Arm, tid: int, end_ns: int) -> Report:
     run.sleep_until(end_ns)
     after = collect.take(tids)
     measured = collect.delta(before, after, frozenset({plan.cores.probe}))
-    others = collect.delta(before, after, plan.shielded - {plan.cores.probe})
+    busy = frozenset() if plan.busy_core is None else frozenset({plan.busy_core})
+    others = collect.delta(before, after, plan.shielded - {plan.cores.probe} - busy)
     return {
         "settled_ns": settled_ns,
         "end_ns": end_ns,
@@ -216,18 +244,27 @@ def measure_arm(plan: Plan, arm: Arm, tid: int, end_ns: int) -> Report:
         "expected_audits": int(measured["seconds"] / arm.audit_interval_s) if running else 0,
         "mode": collect.coreward_mode() if running else None,
         "collect": measured,
-        "other_shielded": {"cpus": others["cpus"], "interrupts": others["interrupts"]},
+        "other_shielded": _interrupts(others),
+        "busy_core": None if not busy else _interrupts(collect.delta(before, after, busy)),
     }
+
+
+def _interrupts(delta: Report) -> Report:
+    return {"cpus": delta["cpus"], "interrupts": delta["interrupts"]}
 
 
 def summary(arm: Report) -> str:
     """Return run.py's line for the arm plus the other shielded cores and the audits."""
-    others = arm["other_shielded"]
-    counts = ", ".join(f"{key} {count}" for key, count in others["interrupts"].items()) or "0"
+    busy = arm["busy_core"]
     return (
-        f"{run.summary(arm)}  other shielded {others['cpus']}: {counts}  "
-        f"audits {arm['expected_audits']}"
+        f"{run.summary(arm)}  {_counts('other shielded', arm['other_shielded'])}"
+        f"{'' if busy is None else '  ' + _counts('busy', busy)}  audits {arm['expected_audits']}"
     )
+
+
+def _counts(label: str, counted: Report) -> str:
+    counts = ", ".join(f"{key} {count}" for key, count in counted["interrupts"].items())
+    return f"{label} {counted['cpus']}: {counts or 0}"
 
 
 # Command line
@@ -247,6 +284,12 @@ def parse_plan(argv: list[str] | None) -> tuple[Plan, Path]:
     parser.add_argument(
         "--cache-ways", type=int, default=0, help="ways of this host's L3; 0 leaves out cache arms"
     )
+    parser.add_argument(
+        "--busy-core", type=int, help="a shielded core to keep busy at fifo, as a spinning thread"
+    )
+    parser.add_argument(
+        "--coreward", default=run.PROGRAM, help="coreward program to run; default the installed"
+    )
     parser.add_argument("--performance", action="store_true", help="performance governor")
     parser.add_argument(
         "--dry-run", action="store_true", help="no daemon, no placement, no root; arms labeled"
@@ -255,19 +298,26 @@ def parse_plan(argv: list[str] | None) -> tuple[Plan, Path]:
     args = parser.parse_args(argv)
     if (not args.dry_run or args.performance) and os.geteuid() != 0:
         parser.error("the daemon, placement and the governor need root; --dry-run without")
-    if not args.dry_run and shutil.which("coreward") is None:
-        parser.error("coreward is not on PATH")
+    # A path is made absolute, since the daemon and the checks run from other directories
+    program = str(Path(args.coreward).resolve()) if "/" in args.coreward else args.coreward
+    if not args.dry_run and shutil.which(program) is None:
+        parser.error(f"{program} is not an executable coreward")
     shielded, priority = read_probe_rule(args.config)
+    cores = run.read_cores(args.config)
+    if args.busy_core is not None and args.busy_core not in shielded - {cores.probe}:
+        parser.error(f"--busy-core must be a shielded core other than the probe's {cores.probe}")
     plan = Plan(
         scenario=args.scenario,
         live=not args.dry_run,
         performance=args.performance,
         arm_seconds=args.arm_seconds,
         config=args.config.resolve(),
-        cores=run.read_cores(args.config),
+        cores=cores,
         shielded=shielded,
         priority=priority,
         cache_ways=args.cache_ways,
+        busy_core=args.busy_core,
+        program=program,
     )
     name = f"{socket.gethostname()}-{time.strftime(run.FOLDER_TIME)}-overhead-{plan.scenario}"
     return plan, args.out or run.RESULTS / name
@@ -279,12 +329,12 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True)
     try:
         configs = write_configs(out, plan)
-        host = collect.host(plan.config)
+        host = collect.host(plan.config, plan.program)
         with contextlib.ExitStack() as stack:
             if plan.live:
                 stack.enter_context(run.service_stopped())
             stack.enter_context(run.performance_governor(plan.performance))
-            stack.enter_context(run.load(run.workers(plan.scenario, plan.cores)))
+            stack.enter_context(run.load(plan.workers()))
             probe_summary, arms = run.run_probe(
                 len(plan.arms) * plan.arm_seconds,
                 out / "samples.bin",

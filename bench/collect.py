@@ -272,7 +272,7 @@ def _thread_delta(before: ThreadCounters, after: ThreadCounters) -> Report:
     }
 
 
-def host(config: Path = COREWARD_CONFIG) -> Report:
+def host(config: Path = COREWARD_CONFIG, program: str = "coreward") -> Report:
     """Describe the host and coreward, so results can be compared later."""
     return {
         "host": socket.gethostname(),
@@ -282,7 +282,7 @@ def host(config: Path = COREWARD_CONFIG) -> Report:
         "cpu": _fields(PROC / "cpuinfo", ":").get("model name", ""),
         "governors": sorted(set(governors().values())),
         "coreward_mode": coreward_mode(),
-        "coreward_program": _digest(shutil.which("coreward")),
+        "coreward_program": _digest(shutil.which(program)),
         "coreward_config": _digest(config),
     }
 

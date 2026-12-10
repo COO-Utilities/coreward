@@ -44,6 +44,7 @@ PERIOD_US: Final = 1000
 SETTLE_S: Final = 10.0  # load running, no arm yet
 GUARD_S: Final = 1.0  # left out of each arm's numbers after its switch
 SERVICE: Final = "coreward"
+PROGRAM: Final = "coreward"  # the installed one, on PATH
 STREAM_BYTES: Final = 64 << 20  # well beyond any L3, so every copy goes to memory
 WINDOW_NS: Final = 100_000_000
 TAIL_S: Final = 1.0
@@ -209,9 +210,9 @@ def service_stopped() -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def bench_daemon(config: Path, log: Path) -> Iterator[None]:
+def bench_daemon(config: Path, log: Path, program: str = PROGRAM) -> Iterator[None]:
     """Run coreward with the bench config while the block runs, released when it ends."""
-    command = ["coreward", "run", "--config", str(config)]
+    command = [program, "run", "--config", str(config)]
     with (
         log.open("w", encoding="utf-8") as output,
         # Its own session, so a Ctrl-C reaches this script but not the daemon it must release
@@ -224,15 +225,15 @@ def bench_daemon(config: Path, log: Path) -> Iterator[None]:
             yield
         finally:
             try:
-                switch(config, "released")
+                switch(config, "released", program)
             finally:
                 daemon.terminate()
 
 
-def switch(config: Path, mode: str) -> float:
+def switch(config: Path, mode: str, program: str = PROGRAM) -> float:
     """Switch coreward's mode and return the milliseconds until the daemon confirmed it."""
     start = time.monotonic_ns()
-    command = ["coreward", "mode", mode, "--config", str(config)]
+    command = [program, "mode", mode, "--config", str(config)]
     done = subprocess.run(command, capture_output=True, text=True, check=False)
     if done.returncode != 0:
         raise RuntimeError(f"coreward mode {mode} failed: {done.stdout}{done.stderr}".strip())
