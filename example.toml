@@ -88,7 +88,9 @@ policy = "fifo"
 priority = 40
 
 # An interrupt rule: route the camera card's interrupts to the housekeeping cores, away from
-# the shielded ones. name is an alias from [host.interrupts], or a pattern of its own.
+# the shielded ones. name is an alias from [host.interrupts], or a pattern of its own. With
+# several cores the kernel picks one per interrupt; cpus = "13" would keep the card on one known
+# core every session.
 [[modes.tracking.irq]]
 name = "camera_nic"
 cpus = "6-13"

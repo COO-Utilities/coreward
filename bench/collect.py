@@ -1,8 +1,9 @@
 """Snapshot what the kernel reports about chosen threads and cores, and diff two snapshots.
 
 A snapshot holds, per thread, its placement and scheduler counters (switches, migrations, time
-run and time spent waiting to run), per interrupt its count on every core, and coreward's own
-CPU time. The difference between two snapshots says what the threads went through in between.
+run and time spent waiting to run), per interrupt and per softirq its count on every core, each
+core's busy time, and coreward's own CPU time. The difference between two snapshots says what
+the threads and cores went through in between.
 Everything here reads /proc and /sys, without privilege except for other users' timer slack.
 """
 
@@ -15,7 +16,7 @@ import os
 import shutil
 import socket
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -27,6 +28,9 @@ ISOLATED: Final = Path("/sys/devices/system/cpu/isolated")
 GOVERNOR: Final = "/sys/devices/system/cpu/cpu{}/cpufreq/scaling_governor"
 NS_PER_S: Final = 1_000_000_000
 STAT_UTIME_FIELD: Final = 13  # utime and stime follow it, counted after the command name
+# /proc/stat per core: user nice system idle iowait irq softirq steal; guest time is in user
+CPU_TIME_FIELDS: Final = 8
+IDLE_FIELDS: Final = (3, 4)
 POLICIES: Final = {
     os.SCHED_OTHER: "other",
     os.SCHED_FIFO: "fifo",
@@ -63,6 +67,8 @@ class Snapshot:
     time_ns: int
     threads: Mapping[int, ThreadCounters]
     interrupts: Mapping[str, tuple[int, ...]]
+    softirqs: Mapping[str, tuple[int, ...]]
+    cpu_ticks: Mapping[int, tuple[int, int]]  # per core: busy and total, in clock ticks
     coreward_cpu_ns: int | None
 
 
@@ -179,6 +185,92 @@ def read_interrupts() -> dict[str, tuple[int, ...]]:
     return counts
 
 
+def read_softirqs() -> dict[str, tuple[int, ...]]:
+    """Return every softirq's count per core, keyed by its name, such as NET_RX."""
+    lines = (PROC / "softirqs").read_text(encoding="utf-8").splitlines()
+    counts = {}
+    for line in lines[1:]:
+        label, _, rest = line.partition(":")
+        counts[label.strip()] = tuple(int(value) for value in rest.split())
+    return counts
+
+
+def read_cpu_ticks() -> dict[int, tuple[int, int]]:
+    """Return each core's busy and total time since boot, in clock ticks."""
+    ticks = {}
+    for line in (PROC / "stat").read_text(encoding="utf-8").splitlines():
+        label, *fields = line.split()
+        if not label.startswith("cpu") or label == "cpu":
+            continue
+        values = [int(value) for value in fields[:CPU_TIME_FIELDS]]
+        total = sum(values)
+        ticks[int(label.removeprefix("cpu"))] = (total - sum(values[i] for i in IDLE_FIELDS), total)
+    return ticks
+
+
+# A device's interrupts
+
+
+def device_interrupts(interrupts: Iterable[str], patterns: Iterable[str]) -> list[str]:
+    """Return the interrupt keys ("<number> <handler>") whose handler matches any pattern."""
+    return [
+        key
+        for key in interrupts
+        if (handler := key.partition(" ")[2])
+        and any(fnmatch.fnmatchcase(handler, pattern) for pattern in patterns)
+    ]
+
+
+def handler_threads(keys: Iterable[str]) -> list[int]:
+    """Return the tids of the kernel threads that handle these interrupts (irq/<number>-...)."""
+    prefixes = tuple(f"irq/{key.partition(' ')[0]}-" for key in keys)
+    return [tid for _, tid in find_threads("irq/*") if _thread_name(tid).startswith(prefixes)]
+
+
+def _thread_name(tid: int) -> str:
+    try:
+        return (PROC / str(tid) / "comm").read_text(encoding="utf-8").strip()
+    except (FileNotFoundError, ProcessLookupError):
+        return ""
+
+
+def device_delta(
+    before: Snapshot, after: Snapshot, keys: Collection[str], handlers: Collection[int]
+) -> Report:
+    """Return where a device's interrupts fired, their handlers' CPU time and the load there."""
+    by_core: dict[int, int] = {}
+    for key in keys:
+        if key in before.interrupts and key in after.interrupts:
+            for core, (old, new) in enumerate(zip(before.interrupts[key], after.interrupts[key])):
+                if new > old:
+                    by_core[core] = by_core.get(core, 0) + new - old
+    run_ns = sum(
+        after.threads[tid].run_ns - before.threads[tid].run_ns
+        for tid in handlers
+        if tid in before.threads and tid in after.threads
+    )
+    return {
+        "interrupts": len(keys),
+        "by_core": {str(core): count for core, count in sorted(by_core.items())},
+        "handlers_run_ms": round(run_ns / 1e6, 3),
+        "net_rx_by_core": _softirq_by_core(before, after, "NET_RX"),
+        "busy_percent": {str(core): _busy_percent(before, after, core) for core in sorted(by_core)},
+    }
+
+
+def _softirq_by_core(before: Snapshot, after: Snapshot, name: str) -> dict[str, int]:
+    old, new = before.softirqs.get(name, ()), after.softirqs.get(name, ())
+    return {str(core): b - a for core, (a, b) in enumerate(zip(old, new)) if b > a}
+
+
+def _busy_percent(before: Snapshot, after: Snapshot, core: int) -> float | None:
+    if core not in before.cpu_ticks or core not in after.cpu_ticks:
+        return None
+    busy = after.cpu_ticks[core][0] - before.cpu_ticks[core][0]
+    total = after.cpu_ticks[core][1] - before.cpu_ticks[core][1]
+    return round(100 * busy / total, 2) if total else None
+
+
 # coreward
 
 
@@ -227,17 +319,24 @@ def take(tids: Iterable[int]) -> Snapshot:
         time_ns=time.monotonic_ns(),
         threads=threads,
         interrupts=read_interrupts(),
+        softirqs=read_softirqs(),
+        cpu_ticks=read_cpu_ticks(),
         coreward_cpu_ns=None if pid is None else process_cpu_ns(pid),
     )
 
 
-def delta(before: Snapshot, after: Snapshot, cpus: frozenset[int]) -> Report:
-    """Return what changed between two snapshots, interrupts counted on the given cores only."""
+def delta(
+    before: Snapshot, after: Snapshot, cpus: frozenset[int], tids: Collection[int] | None = None
+) -> Report:
+    """Return what changed between two snapshots, interrupts counted on the given cores only.
+
+    Threads are reported in the order they were read; ``tids`` limits them to those given.
+    """
     seconds = (after.time_ns - before.time_ns) / NS_PER_S
     threads = {
         str(tid): _thread_delta(before.threads[tid], counters)
         for tid, counters in after.threads.items()
-        if tid in before.threads
+        if tid in before.threads and (tids is None or tid in tids)
     }
     interrupts = {
         key: sum(counts[core] - before.interrupts[key][core] for core in cpus)

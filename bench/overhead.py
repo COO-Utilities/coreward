@@ -10,6 +10,11 @@ so anything that reaches them while the daemon runs is the daemon's doing. An id
 woken without an interrupt being counted, so --busy-core keeps one shielded core busy at fifo,
 as a camera thread that spins would, and counts its interrupts on their own.
 
+--irq-core adds an arm that routes the interrupts of bench.toml's interrupt rules to that one
+core instead of all housekeeping cores. Every arm then also records where those interrupts
+fired, their handler threads' CPU time, NET_RX softirqs per core and how busy the receiving
+cores were. The bench makes no traffic: run it while the device is in use.
+
 --coreward runs a given coreward program instead of the installed one, to measure a change
 before it is installed.
 
@@ -18,6 +23,7 @@ bench.toml (audit interval and cache are host settings, so each arm needs its ow
 Every exit path switches the daemon to released, stops it, and starts the service again.
 
     sudo python3 overhead.py --cache-ways 12 --busy-core 5 --performance
+    sudo python3 overhead.py --busy-core 5 --irq-core 13 --performance
 """
 
 from __future__ import annotations
@@ -50,12 +56,13 @@ PROBE_CACHE_WAYS: Final = 2
 
 @dataclass(frozen=True)
 class Arm:
-    """One arm: whether the daemon runs, how often it audits, and whether it reads the cache."""
+    """One arm: whether the daemon runs, how often it audits, the cache and interrupt routing."""
 
     name: str
     daemon: bool = False
     audit_interval_s: float = USUAL_AUDIT_S
     cache: bool = False
+    one_irq_core: bool = False
 
 
 ARMS: Final = (
@@ -64,6 +71,7 @@ ARMS: Final = (
     Arm("fast-audit", daemon=True, audit_interval_s=FAST_AUDIT_S),
     Arm("cache", daemon=True, cache=True),
     Arm("cache-fast", daemon=True, audit_interval_s=FAST_AUDIT_S, cache=True),
+    Arm("irq-one-core", daemon=True, one_irq_core=True),
     Arm("manual"),
 )
 
@@ -84,11 +92,18 @@ class Plan:  # pylint: disable=too-many-instance-attributes
     cache_ways: int  # the host's L3 ways; 0 leaves out the cache arms
     busy_core: int | None
     program: str
+    irq_core: int | None
+    irq_patterns: tuple[str, ...]  # handler names the mode's interrupt rules match
 
     @property
     def arms(self) -> tuple[Arm, ...]:
         """Return the arms to run, in order."""
-        return tuple(arm for arm in ARMS if self.cache_ways or not arm.cache)
+        return tuple(
+            arm
+            for arm in ARMS
+            if (self.cache_ways or not arm.cache)
+            and (self.irq_core is not None or not arm.one_irq_core)
+        )
 
     def describe(self) -> Report:
         """Return the plan as JSON-ready values, with the keys report.py reads."""
@@ -109,6 +124,8 @@ class Plan:  # pylint: disable=too-many-instance-attributes
             "housekeeping": collect.format_cpus(self.cores.housekeeping),
             "cache_ways": self.cache_ways,
             "busy_core": self.busy_core,
+            "irq_core": self.irq_core,
+            "irq_patterns": list(self.irq_patterns),
             "coreward": self.program,
             "load": [
                 f"{worker.__name__.strip('_')} {core}"
@@ -148,15 +165,42 @@ def read_probe_rule(config: Path) -> tuple[frozenset[int], int]:
     return collect.parse_cpus(data["host"]["shielded"]), int(rules[0]["priority"])
 
 
-def arm_config(base: str, arm: Arm, cache_ways: int, probe_core: int) -> str:
-    """Return the base config with the arm's audit interval and, for a cache arm, the cache."""
+def read_irq_patterns(config: Path) -> tuple[str, ...]:
+    """Return the handler names the mode's interrupt rules match, aliases resolved."""
+    data = tomllib.loads(config.read_text(encoding="utf-8"))
+    aliases = data["host"].get("interrupts", {})
+    rules = data["modes"][MODE].get("irq", [])
+    return tuple(aliases.get(rule["name"], rule["name"]) for rule in rules)
+
+
+def arm_config(base: str, arm: Arm, plan: Plan) -> str:
+    """Return the base config with the arm's audit interval, cache and interrupt routing."""
     host = [f"audit_interval_s = {arm.audit_interval_s}"]
     text = base
     if arm.cache:
-        host.append(f"cache_ways = {cache_ways}")
-        mode = f"cache_ways = {{ {probe_core} = {PROBE_CACHE_WAYS} }}"
+        host.append(f"cache_ways = {plan.cache_ways}")
+        mode = f"cache_ways = {{ {plan.cores.probe} = {PROBE_CACHE_WAYS} }}"
         text = _insert_after(text, f"[modes.{MODE}]\n", mode)
+    if arm.one_irq_core and plan.irq_core is not None:
+        text = _route_irqs(text, plan.irq_core)
     return _insert_after(text, "[host]\n", "\n".join(host))
+
+
+def _route_irqs(text: str, core: int) -> str:
+    # Rewrite the cpus line of every interrupt rule in the mode, leaving the rest as written
+    header = f"[[modes.{MODE}.irq]]"
+    lines, table, routed = [], "", 0
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped.startswith("["):
+            table = stripped
+        elif table == header and stripped.startswith("cpus"):
+            line = f'cpus = "{core}"\n'
+            routed += 1
+        lines.append(line)
+    if not routed:
+        raise ValueError(f"the config needs a {header} table with cpus to route to one core")
+    return "".join(lines)
 
 
 def _insert_after(text: str, header: str, lines: str) -> str:
@@ -173,9 +217,7 @@ def write_configs(out: Path, plan: Plan) -> dict[str, Path]:
     for arm in plan.arms:
         if arm.daemon and arm.name not in configs:
             path = out / f"{arm.name}.toml"
-            path.write_text(
-                arm_config(base, arm, plan.cache_ways, plan.cores.probe), encoding="utf-8"
-            )
+            path.write_text(arm_config(base, arm, plan), encoding="utf-8")
             configs[arm.name] = path
     if shutil.which(plan.program) is not None:
         for path in configs.values():
@@ -228,10 +270,11 @@ def measure_arm(plan: Plan, arm: Arm, tid: int, end_ns: int) -> Report:
     running = plan.live and arm.daemon
     daemon = collect.coreward_pid() if running else None
     tids = [tid] if daemon is None else [tid, daemon]
-    before = collect.take(tids)
+    keys, handlers = device_of(plan)
+    before = collect.take([*tids, *handlers])
     run.sleep_until(end_ns)
-    after = collect.take(tids)
-    measured = collect.delta(before, after, frozenset({plan.cores.probe}))
+    after = collect.take([*tids, *handlers])
+    measured = collect.delta(before, after, frozenset({plan.cores.probe}), tids)
     busy = frozenset() if plan.busy_core is None else frozenset({plan.busy_core})
     others = collect.delta(before, after, plan.shielded - {plan.cores.probe} - busy)
     return {
@@ -246,7 +289,19 @@ def measure_arm(plan: Plan, arm: Arm, tid: int, end_ns: int) -> Report:
         "collect": measured,
         "other_shielded": _interrupts(others),
         "busy_core": None if not busy else _interrupts(collect.delta(before, after, busy)),
+        "one_irq_core": arm.one_irq_core,
+        "device": (
+            None if plan.irq_core is None else collect.device_delta(before, after, keys, handlers)
+        ),
     }
+
+
+def device_of(plan: Plan) -> tuple[list[str], list[int]]:
+    """Return the interrupts the config's rules match and their handler threads, if measured."""
+    if plan.irq_core is None:
+        return [], []
+    keys = collect.device_interrupts(collect.read_interrupts(), plan.irq_patterns)
+    return keys, collect.handler_threads(keys)
 
 
 def _interrupts(delta: Report) -> Report:
@@ -255,11 +310,17 @@ def _interrupts(delta: Report) -> Report:
 
 def summary(arm: Report) -> str:
     """Return run.py's line for the arm plus the other shielded cores and the audits."""
-    busy = arm["busy_core"]
+    busy, device = arm["busy_core"], arm.get("device")
     return (
         f"{run.summary(arm)}  {_counts('other shielded', arm['other_shielded'])}"
         f"{'' if busy is None else '  ' + _counts('busy', busy)}  audits {arm['expected_audits']}"
+        f"{'' if device is None else '  device ' + by_core_text(device['by_core'])}"
     )
+
+
+def by_core_text(by_core: Mapping[str, int]) -> str:
+    """Write per-core counts as "core 13: 61234, core 9: 12", or "none"."""
+    return ", ".join(f"core {core}: {count}" for core, count in by_core.items()) or "none"
 
 
 def _counts(label: str, counted: Report) -> str:
@@ -288,6 +349,11 @@ def parse_plan(argv: list[str] | None) -> tuple[Plan, Path]:
         "--busy-core", type=int, help="a shielded core to keep busy at fifo, as a spinning thread"
     )
     parser.add_argument(
+        "--irq-core",
+        type=int,
+        help="add an arm routing the config's interrupt rules to this one core, and measure them",
+    )
+    parser.add_argument(
         "--coreward", default=run.PROGRAM, help="coreward program to run; default the installed"
     )
     parser.add_argument("--performance", action="store_true", help="performance governor")
@@ -306,6 +372,14 @@ def parse_plan(argv: list[str] | None) -> tuple[Plan, Path]:
     cores = run.read_cores(args.config)
     if args.busy_core is not None and args.busy_core not in shielded - {cores.probe}:
         parser.error(f"--busy-core must be a shielded core other than the probe's {cores.probe}")
+    patterns = read_irq_patterns(args.config)
+    if args.irq_core is not None:
+        if not patterns:
+            parser.error(f"--irq-core needs an interrupt rule in mode {MODE} of {args.config}")
+        if args.irq_core not in (shielded | cores.housekeeping) - {cores.probe, args.busy_core}:
+            parser.error(
+                "--irq-core must be a shielded or housekeeping core, not the probe's or busy"
+            )
     plan = Plan(
         scenario=args.scenario,
         live=not args.dry_run,
@@ -318,6 +392,8 @@ def parse_plan(argv: list[str] | None) -> tuple[Plan, Path]:
         cache_ways=args.cache_ways,
         busy_core=args.busy_core,
         program=program,
+        irq_core=args.irq_core,
+        irq_patterns=patterns,
     )
     name = f"{socket.gethostname()}-{time.strftime(run.FOLDER_TIME)}-overhead-{plan.scenario}"
     return plan, args.out or run.RESULTS / name

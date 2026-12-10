@@ -125,6 +125,20 @@ def test_status_shows_each_item_and_the_problems(
     ]
 
 
+def test_status_and_verify_show_the_core_an_interrupt_fires_on(
+    capsys: pytest.CaptureFixture[str], fake_host: FakeHost
+) -> None:
+    fake_host.irq(206, NIC.replace("comp0", "comp1"), "1", effective="1")
+    tracking_host(fake_host).irq(207, NIC.replace("comp0", "comp2"), "6-13", effective="9")
+    _, out = inspect(capsys, fake_host, "status")
+    assert f"irq 207 {NIC.replace('comp0', 'comp2')}  cores 6-13, fires on core 9" in out
+    _, out = inspect(capsys, fake_host, "verify")
+    assert (
+        f"irq 206 {NIC.replace('comp0', 'comp1')}  core 1, fires on core 1; expected cores 6-13"
+        in out
+    )
+
+
 def test_status_shows_the_daemon_and_its_problems(
     capsys: pytest.CaptureFixture[str], fake_host: FakeHost
 ) -> None:

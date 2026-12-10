@@ -101,8 +101,8 @@ class FakeHost:
         (task / "cgroup").write_bytes((self.root / f"proc/{pid}/cgroup").read_bytes())
         self.affinities[tid] = parse_cpus(str(values["cpus"]))
 
-    def irq(self, number: int, actions: str, cpus: str) -> None:
-        """Add an interrupt with its handler names and affinity."""
+    def irq(self, number: int, actions: str, cpus: str, effective: str | None = None) -> None:
+        """Add an interrupt with its handler names, affinity and, if given, effective affinity."""
         (self.root / f"sys/kernel/irq/{number}").mkdir()
         (self.root / f"sys/kernel/irq/{number}/actions").write_text(
             f"{actions}\n", encoding="utf-8"
@@ -110,6 +110,10 @@ class FakeHost:
         (self.root / f"proc/irq/{number}").mkdir(parents=True)
         affinity = self.root / f"proc/irq/{number}/smp_affinity_list"
         affinity.write_text(f"{cpus}\n", encoding="utf-8")
+        if effective is not None:
+            (affinity.parent / "effective_affinity_list").write_text(
+                f"{effective}\n", encoding="utf-8"
+            )
 
     def request(self, mode: str) -> None:
         """Write the active mode file, as `coreward mode` does."""
