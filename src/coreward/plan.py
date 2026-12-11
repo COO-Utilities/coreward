@@ -27,12 +27,19 @@ from coreward.system import (
     Registers,
     Snapshot,
     Thread,
+    Unavailable,
     cores_text,
 )
 
 DRIFT_LIMIT: Final = 5
 DRIFT_WINDOW_S: Final = 60.0
 CACHE_ITEM: Final = "cache"
+# Only for a snapshot taken without the cache, as tests make; the daemon always says why
+NOT_READ: Final = Unavailable("the registers were not read", "")
+NOT_ISOLATED: Final = (
+    "coreward still places threads there, but isolcpus=, nohz_full= and rcu_nocbs= are what keep "
+    "the kernel's scheduler balancing, timer ticks and RCU callbacks off those cores"
+)
 # Programs that also move interrupts or threads, and so fight coreward
 CONFLICTING: Final = {
     "irqbalance": "moves interrupts every few seconds; stop and disable it",
@@ -54,6 +61,7 @@ class Code(StrEnum):
     """Stable codes for log lines and status: what happened or what is wrong."""
 
     PLACED = "placed"
+    CAPABILITY = "capability"
     RELEASED = "released"
     DRIFT = "drift"
     THREAD_MISSING = "thread-missing"
@@ -77,12 +85,16 @@ class Code(StrEnum):
 
 @dataclass(frozen=True)
 class Problem:
-    """Something wrong with one item, logged when it appears and when it clears."""
+    """Something wrong with one item, logged when it appears and when it clears.
+
+    message is what people see in status and verify; detail, if any, explains it in the log.
+    """
 
     level: Level
     code: Code
     item: str
     message: str
+    detail: str = field(default="", compare=False)
 
     def __str__(self) -> str:
         return f"{self.level.name.lower()} [{self.code}] {self.item}: {self.message}"
@@ -213,7 +225,7 @@ def plan(mode: Mode, host: Host, snapshot: Snapshot, held: Held) -> Plan:
     irqs = {
         irq.number: _plan_irq(mode, host, irq, held.irqs.get(irq.number)) for irq in snapshot.irqs
     }
-    cache = _plan_cache(mode, host, snapshot.cache, held.cache)
+    cache = _plan_cache(mode, host, snapshot, held.cache)
     steps: list[Step[Any]] = [*threads.values(), *irqs.values(), cache]
     problems = [
         *_host_problems(host, snapshot),
@@ -293,7 +305,7 @@ def _host_problems(host: Host, snapshot: Snapshot) -> list[Problem]:
     ]
     if snapshot.isolated is not None and (exposed := host.shielded - snapshot.isolated):
         message = f"shielded {cores_text(exposed)} not isolated by the kernel (boot parameters)"
-        problems.append(Problem(Level.WARNING, Code.NOT_ISOLATED, "host", message))
+        problems.append(Problem(Level.WARNING, Code.NOT_ISOLATED, "host", message, NOT_ISOLATED))
     return problems
 
 
@@ -378,15 +390,18 @@ def _unmatched_irqs(mode: Mode, host: Host, irqs: Sequence[Irq]) -> list[Problem
 
 
 def _plan_cache(
-    mode: Mode, host: Host, found: Registers | None, held: Registers | None
+    mode: Mode, host: Host, snapshot: Snapshot, held: Registers | None
 ) -> Step[Registers]:
     # Like threads and interrupts, the cache is only touched when a mode asks for it, or to give
     # back what coreward set for an earlier mode
     if host.cache_ways is None or (not mode.cache_ways and held is None):
         return Step()
-    if found is None:
-        message = "cannot read the registers (needs root and the msr module)"
-        return Step(problems=(Problem(Level.WARNING, Code.CACHE_UNAVAILABLE, CACHE_ITEM, message),))
+    if (found := snapshot.cache) is None:
+        missing = snapshot.cache_unavailable or NOT_READ
+        problem = Problem(
+            Level.WARNING, Code.CACHE_UNAVAILABLE, CACHE_ITEM, missing.reason, missing.detail
+        )
+        return Step(problems=(problem,))
     cores = [register.index for register in found if register.kind is RegisterKind.CORE_CLASS]
     igpu = Register(RegisterKind.IGPU_MASK) in found
     target = _cache_registers(cache_layout(mode, host.cache_ways), cores, igpu)

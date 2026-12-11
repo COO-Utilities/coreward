@@ -87,23 +87,30 @@ been tested end to end. Cache partitioning has run there only in the cost test a
 
 ## Requirements
 
-coreward targets current Linux and refuses to install on anything older; there are no
-fallbacks.
+coreward needs current Linux and refuses to install on anything older:
 
 | | Minimum | Why |
 |---|---|---|
 | Kernel | Linux 6.6 | Process events without extra privilege, so threads are placed the moment they are named |
-| Control groups | cgroup v2 (the unified hierarchy) | Thread rules with `unit` read the systemd unit from it |
-| Boot settings | Shielded cores isolated with `isolcpus=` | coreward checks isolation but does not create it |
 | Service manager | systemd 245 | The service's sandboxing; logs go to the journal |
 | Python | 3.11, standard library only | `tomllib` reads the config; nothing to install from PyPI |
-| To install | root, and the tools of a base install (`sh`, `install`, `getent`, `systemctl`) | `install.sh` checks the kernel, cgroup v2, systemd and Python first; `coreward check` warns about cores that are not isolated |
-| Cache partitioning, optional | x86 CPU with Intel L3 cache allocation registers, and the `msr` kernel module | Without them the cache is skipped with a warning; threads and interrupts still work |
+| To install | root, and the tools of a base install (`sh`, `install`, `getent`, `systemctl`) | `install.sh` checks the kernel, systemd and Python first |
 
-A real-time kernel (`PREEMPT_RT`) is recommended for the shortest delays but not required. By
-version these releases meet the minimum: Ubuntu 24.04 and newer, Debian 13, RHEL and Rocky
-Linux 10, Fedora 40 and newer. Ubuntu 22.04, Debian 12 and RHEL 9 do not. Tested on Ubuntu
-26.04 with Linux 7.0 `PREEMPT_RT`.
+Everything else is used when the host has it. Each one the host lacks is a warning, never a
+failure: coreward does without it and says what that costs.
+
+| Capability | Needs | Without it |
+|---|---|---|
+| Isolated cores | `isolcpus=` (with `nohz_full=`, `rcu_nocbs=`) on the kernel command line | Threads are still placed; kernel work can still reach the shielded cores (`not-isolated`) |
+| Real-time kernel | `PREEMPT_RT`, recommended for the shortest delays | Placement is the same; wake-up delays are longer and less steady |
+| `unit` in thread rules | cgroup v2 (the unified hierarchy) | Rules with a `unit` cannot match; rules without one work |
+| Where interrupts fire | `/proc/irq/<n>/effective_affinity_list` | `status` shows only the cores asked for |
+| Cache partitioning | Intel CPU with L3 cache allocation, the `msr` module, resctrl not mounted | The cache is skipped (`cache-unavailable`, naming the cause) |
+
+When the daemon starts it logs one `capability` line for each, saying what it found and how
+coreward uses it (`journalctl -u coreward -g capability`). By version these releases meet the
+minimum: Ubuntu 24.04 and newer, Debian 13, RHEL and Rocky Linux 10, Fedora 40 and newer.
+Ubuntu 22.04, Debian 12 and RHEL 9 do not. Tested on Ubuntu 26.04 with Linux 7.0 `PREEMPT_RT`.
 
 ## Quickstart
 
@@ -380,11 +387,19 @@ warning [drift] cam:acq tid 51877: core 9, fifo 70, expected core 2, fifo 70; re
 error [irq-managed] irq 205 mlx5_comp2@pci:0000:02:00.1: the kernel manages this interrupt ...
 ```
 
+`status` and `verify` show the same short message. Where the cause is in the host (a missing
+capability, a kernel refusal), the log line goes on to explain it, for example:
+
+```
+warning [cache-unavailable] cache: resctrl is mounted at /sys/fs/resctrl; while it is mounted the kernel sets each core's class of service itself ...
+```
+
 Under systemd each line carries its priority, so `journalctl -u coreward -p warning` shows
 warnings and errors only.
 
 | Code | Level | Meaning |
 |---|---|---|
+| `capability` | info, warning | At start, one line per capability: what the host has and how coreward uses it; a warning for one it lacks |
 | `mode` | info | A mode is being applied, with why: at start or the mode it replaces, and who requested it (the request file's owner) or the default mode |
 | `placed` | info | A thread, interrupt or cache register was set as the mode asks |
 | `released` | info | A thread or interrupt the mode no longer covers was given back |
@@ -396,7 +411,7 @@ warnings and errors only.
 | `irq-unmatched` | warning | An interrupt rule matches no interrupt |
 | `place-slow` | warning | A thread was placed more than 1 ms after it was named |
 | `events-lost` | warning | The kernel dropped rename events; every thread is scanned |
-| `cache-unavailable` | warning | The cache registers cannot be read; cache is skipped |
+| `cache-unavailable` | warning | A mode uses the cache but the host cannot give it: not Intel, resctrl mounted, no `msr` module, no permission, or the CPU lacks the registers; cache is skipped |
 | `not-isolated` | warning | A shielded core is not isolated by the kernel |
 | `conflicting-service` | warning | irqbalance or tuned is running and will fight coreward |
 | `daemon-stopped` | warning | Shown by `status` and `verify`: the daemon is not running |
@@ -476,7 +491,8 @@ sudo systemctl daemon-reload
   the housekeeping cores in the host's network config instead.
 - Cache is written through Intel's L3 allocation MSRs (`IA32_L3_QOS_MASK_n` at `0xC90+n`,
   `IA32_PQR_ASSOC` at `0xC8F`), which also works on some CPUs that do not advertise CAT, plus the
-  integrated GPU's mask (`0x18B0`) where there is one. It needs root and the `msr` module.
+  integrated GPU's mask (`0x18B0`) where there is one. It needs root and the `msr` module, and
+  is refused while resctrl is mounted: the kernel then sets each core's class itself.
   Reaching a register on another core runs code on that core, so the shared masks go through the
   lowest housekeeping core, and each core's class is read only on a mode switch. Audits take it to
   be what coreward set; a reboot, the one thing that resets it, also restarts coreward.

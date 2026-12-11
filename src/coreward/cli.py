@@ -441,12 +441,18 @@ def run_daemon(args: argparse.Namespace) -> ExitCode:
         events = ProcessEvents()
     except OSError as error:
         LOG.critical(
-            "[%s] events: cannot subscribe to process events (%s); needs Linux %s or newer",
+            "[%s] events: cannot subscribe to process events (%s); needs Linux %s or newer, "
+            "where the kernel's process connector reports thread renames without privilege",
             Code.EVENTS_LOST,
             error,
             MIN_KERNEL,
         )
         return ExitCode.ERROR
+    LOG.info(
+        "[%s] events: the kernel's process connector reports each thread rename and new "
+        "program, so a thread is placed as it is named",
+        Code.CAPABILITY,
+    )
     with events:
         try:
             daemon.run(events)

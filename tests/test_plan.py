@@ -8,6 +8,7 @@ import pytest
 from conftest import ALL_WAYS, EXAMPLE, HOUSEKEEPING, NIC, make_thread
 from coreward.config import RELEASED, Mode, Policy, ThreadRule, load
 from coreward.plan import (
+    CACHE_ITEM,
     CONFLICTING,
     DRIFT_LIMIT,
     DRIFT_WINDOW_S,
@@ -25,7 +26,15 @@ from coreward.plan import (
     plan,
     protected,
 )
-from coreward.system import Irq, Placement, Register, RegisterKind, Registers, Snapshot
+from coreward.system import (
+    Irq,
+    Placement,
+    Register,
+    RegisterKind,
+    Registers,
+    Snapshot,
+    Unavailable,
+)
 
 CONFIG = load(EXAMPLE)
 HOST = CONFIG.host
@@ -304,6 +313,15 @@ def test_unreadable_cache_is_a_warning_when_a_mode_uses_it() -> None:
     result = plan(TRACKING, HOST, Snapshot(threads=(make_thread("track:loop"),)), Held())
     assert Code.CACHE_UNAVAILABLE in codes(result)
     assert Code.CACHE_UNAVAILABLE not in codes(plan(ENGINEERING, HOST, Snapshot(), Held()))
+
+
+def test_unavailable_cache_is_a_warning_that_says_why_and_changes_nothing() -> None:
+    missing = Unavailable("resctrl is mounted at /sys/fs/resctrl", "the kernel sets the classes")
+    result = plan(TRACKING, HOST, Snapshot(cache_unavailable=missing), Held())
+    [problem] = [problem for problem in result.problems if problem.item == CACHE_ITEM]
+    assert problem == Problem(Level.WARNING, Code.CACHE_UNAVAILABLE, CACHE_ITEM, missing.reason)
+    assert problem.detail == missing.detail
+    assert (result.changes, result.held.cache) == ((), None)
 
 
 def test_host_without_cache_leaves_it_alone() -> None:

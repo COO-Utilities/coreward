@@ -50,6 +50,7 @@ from coreward.plan import (
 )
 from coreward.system import (
     CacheRead,
+    Capability,
     EventsLost,
     Placement,
     Register,
@@ -67,6 +68,11 @@ LOG: Final = logging.getLogger("coreward")
 Value = TypeVar("Value")
 EVENT_POLL_S: Final = 0.25  # longest wait before checking for a mode request
 SLOW_PLACEMENT_NS: Final = 1_000_000  # warn when placed later than 1 ms after naming
+REALTIME_REFUSED: Final = (
+    "the kernel refused: a real-time policy needs CAP_SYS_NICE (the coreward service has it), "
+    "and kernels built with CONFIG_RT_GROUP_SCHED also need a real-time budget "
+    "(cpu.rt_runtime_us) in the thread's cgroup"
+)
 JOURNAL_PRIORITIES: Final = {
     logging.DEBUG: 7,
     logging.INFO: 6,
@@ -84,6 +90,9 @@ class System(Protocol):
 
     def thread(self, tid: int) -> Thread | None:
         """Read one thread, or return None if it has exited."""
+
+    def capabilities(self, host: Host) -> tuple[Capability, ...]:
+        """Read what this host offers of what coreward uses."""
 
     def request(self) -> Request | None:
         """Return the mode last requested; raise UnsafeFileError if the file is not plain."""
@@ -143,6 +152,9 @@ class Daemon:
 
     def start(self) -> None:
         """Take over what an earlier run held, then apply the requested mode."""
+        for capability in self._system.capabilities(self._active.config.host):
+            level = logging.INFO if capability.ok else logging.WARNING
+            LOG.log(level, "[%s] %s: %s", Code.CAPABILITY, capability.name, capability.detail)
         self._held = _previous_held(self._system)
         request = self._requested()
         self._switch(request, f"at start, {_origin(request)}")
@@ -336,7 +348,8 @@ class Problems:
         for key, problem in current.items():
             record = self._records.get(key)
             if record is None or record.problem.level != problem.level:
-                LOG.log(problem.level, "[%s] %s: %s", problem.code, problem.item, problem.message)
+                text = f"{problem.message}; {problem.detail}" if problem.detail else problem.message
+                LOG.log(problem.level, "[%s] %s: %s", problem.code, problem.item, text)
             if record is None:
                 self._records[key] = _Record(problem, wall, wall)
             else:
@@ -398,6 +411,11 @@ def _failure(change: Change, error: OSError) -> Problem:
         case CacheChange():
             message = f"cannot write {change.expected}: {error.strerror}"
             return Problem(Level.ERROR, Code.CACHE_FAILED, change.item, message)
+        case ThreadChange(placement=placement) if (
+            error.errno == errno.EPERM and placement.policy is not Policy.OTHER
+        ):
+            message = f"cannot set {change.expected}: {error.strerror}"
+            return Problem(Level.ERROR, Code.PLACE_FAILED, change.item, message, REALTIME_REFUSED)
         case _:
             message = f"cannot set {change.expected}: {error.strerror}"
             return Problem(Level.ERROR, Code.PLACE_FAILED, change.item, message)
