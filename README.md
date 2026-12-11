@@ -7,75 +7,83 @@ isolated CPU core at a real-time priority, sends interrupts to other cores, and 
 of the L3 cache for it. Applications only name their threads; one host config file,
 `/etc/coreward/coreward.toml`, says where each name runs.
 
-## What it does for a thread
-
-![Worst wake-up delay of a 1 ms thread: Linux default, pinned with taskset, and coreward, on a quiet machine, a busy machine, and a busy machine with a stray process](docs/results/i5-13500e-2026-12-09/summary.svg)
-
-**What was tested:** one thread that must wake every 1 ms, on a 14-core Intel i5-13500E with a
-real-time Linux kernel. It was measured for 60 s in each of three situations and three
-placements, and every test was run twice.
-
-- **With coreward**, the thread was never more than 24 µs late, whatever the rest of the machine
-  was doing.
-- **Without it**, the same thread woke up to 19.8 ms late on a busy machine, missing up to 359
-  cycles a minute. Pinning it with `taskset` fixes that until another process lands on its core:
-  then it stalls for up to 0.84 ms.
-
-## What coreward itself costs
-
-**What was tested:** the same thread, placed by hand so nothing about it changes, measured for
-60 s with the daemon stopped and then running. Another shielded core ran a busy loop, as a
-spinning camera thread would.
-
-| | Daemon stopped | Daemon running | Running, with cache ways reserved |
-|---|---|---|---|
-| Thread's delay, 1 wake in 1,000 is later | 12.4 µs | 12.4 µs | 12.3 µs |
-| Thread's worst delay | 14.7 µs | 14.7 µs | 17.0 µs |
-| Interrupts on the other shielded cores | 0 | 0 | 0 |
-| CPU used by coreward | none | 1.0 % of one housekeeping core | 1.0 % of one housekeeping core |
-
-coreward runs only on the housekeeping cores, at normal priority, and checks every placement
-every 2 s. Checking ten times as often costs about 9 % of one core; the thread's worst delay stayed
-within 2 µs of the stopped daemon's.
-
-[Method, data and limits](docs/results.md).
-
-Status: in use on a 14-core Intel host with a real-time kernel, where thread placement and
-interrupt routing have been tested end to end. Cache partitioning has run on that host in the
-cost measurements above; what it does for a thread has not been measured yet.
-
-**Contents:** [Why](#why) · [Terms](#terms) · [Quickstart](#quickstart) ·
-[Config](#config) · [Modes](#modes) · [Commands](#commands) ·
+**Contents:** [Results](#results) · [Quickstart](#quickstart) · [Why](#why) ·
+[How it works](#how-it-works) · [Terms](#terms) · [Config](#config) · [Modes](#modes) ·
+[Commands](#commands) ·
 [Errors and warnings](#errors-and-warnings) · [Troubleshooting](#troubleshooting) ·
 [Install](#install) · [Hardware notes](#hardware-notes) · [Development](#development)
 
-## Why
+## Results
 
-A thread that must react within microseconds, such as a camera readout or a control loop,
-misses its deadline when something else gets in its way. Three things usually do:
+One thread that must wake every 1 ms, measured three ways on the same machine: left to Linux,
+pinned with `taskset`, and placed by coreward. Lower is better; a delay over 1 ms misses a cycle.
 
-| Interference | What coreward does |
+![Worst wake-up delay of a 1 ms thread: Linux default, pinned with taskset, and coreward, on a quiet machine, a busy machine, and a busy machine with a stray process](docs/results/i5-13500e-2026-12-09/summary.svg)
+
+| Situation | Placement | Typical delay (median) | 1 wake in 1,000 is later than | Worst delay | Cycles missed (of ~58,000) |
+|---|---|---|---|---|---|
+| Quiet | Linux default | 34.8 µs | 38.4 µs | 349 µs | 0 |
+| | Pinned with `taskset` | 13.4 µs | 19.0 µs | 89 µs | 0 |
+| | **coreward** | **9.0 µs** | **13.6 µs** | **24 µs** | **0** |
+| Busy | Linux default | 9.9 µs | 2,793 µs | 19,809 µs | 359 |
+| | Pinned with `taskset` | 14.0 µs | 22.3 µs | 57 µs | 0 |
+| | **coreward** | **8.4 µs** | **11.7 µs** | **22 µs** | **0** |
+| Busy, plus a stray process on the thread's core | Linux default | 10.0 µs | 2,851 µs | 9,862 µs | 349 |
+| | Pinned with `taskset` | 9.0 µs | 839 µs | 841 µs | 0 |
+| | **coreward** | **4.6 µs** | **7.6 µs** | **14 µs** | **0** |
+
+Each row is the worse of two 60 s runs; the other run of every row is in
+[docs/results.md](docs/results.md#results).
+
+- **coreward held the worst delay to 11 to 24 µs in all six runs**, whatever else ran.
+- **Linux alone looks fine on average and fails in the tail.** Under load the median stays
+  near 10 µs, but 1 wake in 1,000 is 2.4 to 2.9 ms late and up to 1 in 160 misses its cycle.
+- **`taskset` survives load elsewhere, not on its own core.** A stray process sharing the core
+  stalls the pinned thread for up to 0.84 ms; coreward's real-time priority lets the thread take
+  the core back on every wake.
+
+### How it was measured
+
+| | |
 |---|---|
-| Other threads scheduled on the same core | Pins each named thread to its own shielded core at a real-time priority |
-| Interrupts, for example from a busy network card, handled on that core | Routes the interrupts to the housekeeping cores |
-| Other cores evicting its data from the shared L3 cache | Reserves a share of the cache ways for each shielded core |
+| Machine | Intel Core i5-13500E: 14 cores, cores 0-5 performance cores (up to 4.6 GHz), cores 6-13 efficient cores; 24 MiB shared L3; 61.5 GiB RAM |
+| OS | Ubuntu 26.04.1, Linux 7.0.0-38 with PREEMPT_RT, governor `performance` |
+| Boot tuning | `isolcpus=domain,0-5 nohz_full=0-5 rcu_nocbs=0-5 irqaffinity=6-13 kthread_cpus=6-13`, already in place for every test, so the results show what coreward adds to a tuned real-time host |
+| The thread | [`bench/probe.py`](bench/probe.py), a Python thread that sleeps to an absolute deadline every 1 ms (`clock_nanosleep`, `CLOCK_MONOTONIC`) and records how late it woke. Timer slack 1 ns, garbage collection off |
+| One test | 60 s, about 58,000 wakes; the first second after each change is left out. The same thread runs throughout and coreward switches its placement |
+| Repeats | Each situation twice, in the order quiet, busy, stray, quiet, busy, stray, on 2026-12-09 |
+| Not tested here | Network traffic (no device was busy) and cache partitioning (no ways reserved) |
 
-It keeps all of that in place: threads are placed the moment they are named, and anything that
-changes afterwards (a script running `taskset`, a driver reload resetting interrupts) is put
-back within seconds.
-
-## Terms
-
-| Term | Meaning |
+| Placement | Where the thread ran |
 |---|---|
-| Shielded core | A core reserved for placed threads. The kernel must isolate it at boot (`isolcpus=`); coreward then decides what runs there |
-| Housekeeping core | Every other core: the operating system, services, interrupts, and coreward itself |
-| Host config | The one TOML file describing a machine and its modes, `/etc/coreward/coreward.toml` |
-| Mode | A named set of placements: which threads go where, where interrupts go, how the cache is shared. Exactly one is active |
-| `released` | A built-in mode that places nothing and gives back everything coreward placed |
-| Rule | One entry of a mode: a thread rule matches threads by name, an interrupt rule matches interrupts |
-| Drift | Something other than coreward changed a placement; coreward puts it back and warns |
-| Operator group | The Unix group whose members may switch modes, chosen at install |
+| Linux default | Wherever the scheduler put it: cores 6-13, normal priority |
+| Pinned with `taskset` | Isolated core 4, normal priority (`SCHED_OTHER`) |
+| coreward | Isolated core 4, `SCHED_FIFO` priority 70, network card interrupts on cores 6-13 |
+
+| Situation | What else ran |
+|---|---|
+| Quiet | Nothing started; the machine's usual services, idle |
+| Busy | A busy loop on each of cores 6-12, and a process copying 64 MiB back and forth on core 13 to churn the shared cache |
+| Busy, plus a stray process | Busy, plus one busy loop on core 4, the thread's own core: what a forgotten script does |
+
+### What coreward itself costs
+
+The same thread, placed by hand on core 4 at `SCHED_FIFO` 70 so nothing about it changes,
+measured for 60 s per arm with the daemon stopped, then running. Core 5 ran a real-time busy
+loop, as a spinning camera thread would; cores 1-3 ran nothing. Same machine, 2026-12-10.
+
+| | Daemon stopped | Running (check every 2 s, the default) | Running, checking every 0.2 s | Running, 2 of 12 cache ways reserved |
+|---|---|---|---|---|
+| 1 wake in 1,000 is later than | 12.4 µs | 12.4 µs | 12.8 µs | 12.3 µs |
+| Worst delay | 14.7 µs | 14.7 µs | 16.7 µs | 17.0 µs |
+| Interrupts coreward caused on shielded cores | 0 | 0 | 0 | 0 |
+| CPU used by coreward | none | 1.0 % of one housekeeping core | 8.9 % of one core | 1.0 % of one core |
+
+coreward runs only on the housekeeping cores (6-13 here), at normal priority. A mode switch
+takes 0.3 to 0.6 s. Full method, data and limits: [docs/results.md](docs/results.md).
+
+Status: in use on that host with a camera, where thread placement and interrupt routing have
+been tested end to end. Cache partitioning has run there only in the cost test above.
 
 ## Quickstart
 
@@ -131,6 +139,62 @@ coreward mode released        # undo everything (members of the operator group)
 coreward mode acquire         # and back
 journalctl -u coreward -f     # placements, drift, warnings and errors
 ```
+
+## Why
+
+A thread that must react within microseconds, such as a camera readout or a control loop,
+misses its deadline when something else gets in its way. Three things usually do:
+
+| Interference | What coreward does |
+|---|---|
+| Other threads scheduled on the same core | Pins each named thread to its own shielded core at a real-time priority |
+| Interrupts, for example from a busy network card, handled on that core | Routes the interrupts to the housekeeping cores |
+| Other cores evicting its data from the shared L3 cache | Reserves a share of the cache ways for each shielded core |
+
+It keeps all of that in place: threads are placed the moment they are named, and anything that
+changes afterwards (a script running `taskset`, a driver reload resetting interrupts) is put
+back within seconds.
+
+## How it works
+
+coreward adds nothing to the kernel and invents no new mechanism. It makes the same calls the
+standard tools make, from one daemon, and keeps the result in place:
+
+| Job | By hand | What coreward uses |
+|---|---|---|
+| Keep other work off a core | `isolcpus=` at boot | The same; it reads `/sys/devices/system/cpu/isolated` and warns if a shielded core is not isolated, but never changes boot settings |
+| Pin a thread to a core | `taskset` | `sched_setaffinity`, the call `taskset` makes |
+| Give it real-time priority | `chrt` | `sched_setscheduler`, the call `chrt` makes |
+| Move interrupts | Writing `/proc/irq/<n>/smp_affinity_list`, or irqbalance | Writes the same file |
+| Reserve L3 cache | `wrmsr` from msr-tools (Intel CAT) | The same registers, through `/dev/cpu/<n>/msr` |
+
+What it adds is doing this by name, at the right moment, and keeping it that way:
+
+1. **Find threads as they appear.** The daemon subscribes to the kernel's process events (the
+   proc connector, over netlink), so a thread is placed as soon as it is named or its program
+   starts, not when someone remembers to run `taskset`. Rules match the thread name and,
+   optionally, the systemd unit from its cgroup.
+2. **Check everything regularly.** Every 2 s it reads `/proc` and `/sys`, compares them with
+   the active mode, puts back anything that changed and logs a warning.
+3. **Give it back.** Switching to another mode, or to `released`, undoes what the old mode set:
+   a thread gets back the core and priority it had before.
+
+It is Python with no dependencies beyond the standard library, runs as one systemd service
+holding only `CAP_SYS_NICE` and `CAP_SYS_RAWIO`, and logs to the journal; `coreward status`
+and `coreward verify` read the same state without root (the cache registers excepted).
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| Shielded core | A core reserved for placed threads. The kernel must isolate it at boot (`isolcpus=`); coreward then decides what runs there |
+| Housekeeping core | Every other core: the operating system, services, interrupts, and coreward itself |
+| Host config | The one TOML file describing a machine and its modes, `/etc/coreward/coreward.toml` |
+| Mode | A named set of placements: which threads go where, where interrupts go, how the cache is shared. Exactly one is active |
+| `released` | A built-in mode that places nothing and gives back everything coreward placed |
+| Rule | One entry of a mode: a thread rule matches threads by name, an interrupt rule matches interrupts |
+| Drift | Something other than coreward changed a placement; coreward puts it back and warns |
+| Operator group | The Unix group whose members may switch modes, chosen at install |
 
 ## Config
 
