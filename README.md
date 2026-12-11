@@ -271,6 +271,13 @@ work for its packets follows the interrupt to that core, unless RPS or threaded 
 on for the interface. `coreward status` shows the core each interrupt fires on:
 `cores 6-13, fires on core 9`.
 
+That core may be a shielded one: routing a network card's interrupts to the core of the thread
+that reads its socket keeps the arriving data in that core's cache. On a PREEMPT_RT kernel each
+interrupt is handled by a kernel thread at fifo 50. Below a reader with a higher priority it
+runs only while the reader waits, which suits a reader that sleeps in `poll()` or `recv()`; a
+reader that spins needs the interrupt thread above it, set with an `irq/*-<handler>` thread
+rule.
+
 ### Cache ways, worked through
 
 Each core listed in a mode's `cache_ways` gets its own class of service with a contiguous run of

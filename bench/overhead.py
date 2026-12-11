@@ -56,7 +56,7 @@ USUAL_AUDIT_S: Final = 2.0  # coreward's default
 FAST_AUDIT_S: Final = 0.2  # ten times as often, to make any effect of the audit easier to see
 PROBE_CACHE_WAYS: Final = 2
 TRAFFIC_CHECK_S: Final = 2.0
-# Above the ~45/s an idle ConnectX port fires for status events, below a streaming camera's ~1000/s
+# Above the few status interrupts a second an idle network card can fire, below a device in use
 MIN_IRQ_RATE: Final = 100.0
 
 
