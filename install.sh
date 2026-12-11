@@ -4,16 +4,37 @@
 #
 #   sudo ./install.sh <operator group>
 #
-# The host config (/etc/coreward/coreward.toml) comes from the instrument; this does not start
-# the daemon. Python 3.11 or newer and the standard library are all it needs.
+# The host config (/etc/coreward/coreward.toml) comes from the application; this does not start
+# the daemon. It stops first if the host is below the README's Requirements.
 set -eu
 
 group=${1:?usage: install.sh <operator group>}
 source=$(cd "$(dirname "$0")" && pwd)
 
-getent group "$group" >/dev/null || { echo "install.sh: no group named $group" >&2; exit 1; }
+# The minimums in the README's Requirements section
+MIN_KERNEL_MAJOR=6
+MIN_KERNEL_MINOR=6
+MIN_SYSTEMD=245
+
+fail() { echo "install.sh: $*" >&2; exit 1; }
+
+getent group "$group" >/dev/null || fail "no group named $group"
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
-    { echo "install.sh: coreward needs Python 3.11 or newer" >&2; exit 1; }
+    fail "coreward needs Python 3.11 or newer"
+
+kernel=$(uname -r)
+major=${kernel%%.*}
+rest=${kernel#*.}
+minor=${rest%%[!0-9]*}
+if [ "$major" -lt "$MIN_KERNEL_MAJOR" ] ||
+    { [ "$major" -eq "$MIN_KERNEL_MAJOR" ] && [ "$minor" -lt "$MIN_KERNEL_MINOR" ]; }; then
+    fail "coreward needs Linux $MIN_KERNEL_MAJOR.$MIN_KERNEL_MINOR or newer, this is $kernel"
+fi
+[ "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs ] ||
+    fail "coreward needs cgroup v2 (the unified hierarchy) mounted at /sys/fs/cgroup"
+systemd=$(systemctl --version 2>/dev/null | awk 'NR == 1 {print $2}')
+[ "${systemd:-0}" -ge "$MIN_SYSTEMD" ] 2>/dev/null ||
+    fail "coreward needs systemd $MIN_SYSTEMD or newer, this is ${systemd:-not systemd}"
 
 # One executable file: the package as a zipapp, run in isolated mode. The archive is built
 # outside the staged sources, which zipapp refuses to overwrite

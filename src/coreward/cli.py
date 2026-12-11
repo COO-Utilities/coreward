@@ -49,6 +49,8 @@ STALE_AFTER_AUDITS: Final = 3  # status older than this many audits means the da
 MODE_WAIT_S: Final = 10.0
 MODE_POLL_S: Final = 0.05
 
+MIN_KERNEL: Final = "6.6"  # the README's Requirements; install.sh checks it too
+
 
 class ExitCode(IntEnum):
     """Exit codes; stable across versions."""
@@ -427,7 +429,12 @@ def run_daemon(args: argparse.Namespace) -> ExitCode:
     try:
         events = ProcessEvents()
     except OSError as error:
-        LOG.critical("[%s] events: cannot subscribe to process events: %s", Code.EVENTS_LOST, error)
+        LOG.critical(
+            "[%s] events: cannot subscribe to process events (%s); needs Linux %s or newer",
+            Code.EVENTS_LOST,
+            error,
+            MIN_KERNEL,
+        )
         return ExitCode.ERROR
     with events:
         try:

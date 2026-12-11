@@ -7,7 +7,7 @@ isolated CPU core at a real-time priority, sends interrupts to other cores, and 
 of the L3 cache for it. Applications only name their threads; one host config file,
 `/etc/coreward/coreward.toml`, says where each name runs.
 
-**Contents:** [Results](#results) · [Quickstart](#quickstart) · [Why](#why) ·
+**Contents:** [Results](#results) · [Requirements](#requirements) · [Quickstart](#quickstart) · [Why](#why) ·
 [How it works](#how-it-works) · [Terms](#terms) · [Config](#config) · [Modes](#modes) ·
 [Commands](#commands) ·
 [Errors and warnings](#errors-and-warnings) · [Troubleshooting](#troubleshooting) ·
@@ -85,9 +85,29 @@ takes 0.3 to 0.6 s. Full method, data and limits: [docs/results.md](docs/results
 Status: in use on that host with a camera, where thread placement and interrupt routing have
 been tested end to end. Cache partitioning has run there only in the cost test above.
 
+## Requirements
+
+coreward targets current Linux and refuses to install on anything older; there are no
+fallbacks.
+
+| | Minimum | Why |
+|---|---|---|
+| Kernel | Linux 6.6 | Process events without extra privilege, so threads are placed the moment they are named |
+| Control groups | cgroup v2 (the unified hierarchy) | Thread rules with `unit` read the systemd unit from it |
+| Boot settings | Shielded cores isolated with `isolcpus=` | coreward checks isolation but does not create it |
+| Service manager | systemd 245 | The service's sandboxing; logs go to the journal |
+| Python | 3.11, standard library only | `tomllib` reads the config; nothing to install from PyPI |
+| To install | root, and the tools of a base install (`sh`, `install`, `getent`, `systemctl`) | `install.sh` checks the kernel, cgroup v2, systemd and Python first; `coreward check` warns about cores that are not isolated |
+| Cache partitioning, optional | x86 CPU with Intel L3 cache allocation registers, and the `msr` kernel module | Without them the cache is skipped with a warning; threads and interrupts still work |
+
+A real-time kernel (`PREEMPT_RT`) is recommended for the shortest delays but not required. By
+version these releases meet the minimum: Ubuntu 24.04 and newer, Debian 13, RHEL and Rocky
+Linux 10, Fedora 40 and newer. Ubuntu 22.04, Debian 12 and RHEL 9 do not. Tested on Ubuntu
+26.04 with Linux 7.0 `PREEMPT_RT`.
+
 ## Quickstart
 
-You need Linux 6.6 or newer, Python 3.11 or newer, and root to install.
+Check the [requirements](#requirements) first; root is needed to install.
 
 **1. Shield cores at boot.** coreward checks isolation but does not create it. Add the cores to
 the kernel command line, for example `isolcpus=2-3`, and reboot.
@@ -414,8 +434,8 @@ stop and disable irqbalance or tuned (`systemctl disable --now irqbalance`).
 
 ## Install
 
-The commands are in the [Quickstart](#quickstart). `install.sh` needs nothing but Python 3.11 or
-newer, and installs:
+The commands are in the [Quickstart](#quickstart). `install.sh` first checks the
+[requirements](#requirements) and stops if one is not met, then installs:
 
 - the command, as one file, `/usr/local/bin/coreward` (a Python zipapp, run in isolated mode);
 - the unit `coreward.service`: root, but limited to the `CAP_SYS_NICE` and `CAP_SYS_RAWIO`
