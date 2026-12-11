@@ -288,7 +288,9 @@ def _items(result: Plan, snapshot: Snapshot, cache: str) -> list[Report]:
     irqs = {irq.number: irq for irq in snapshot.irqs}
     held = result.held
     expected = {str(threads[tid]): str(held.threads[tid].placement) for tid in sorted(held.threads)}
-    expected |= {str(irqs[number]): cores_text(held.irqs[number]) for number in sorted(held.irqs)}
+    expected |= {
+        str(irqs[number]): cores_text(held.irqs[number].cpus) for number in sorted(held.irqs)
+    }
     if held.cache is not None:
         expected[CACHE_ITEM] = cache
     changes = {change.item: change for change in result.changes}

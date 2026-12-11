@@ -16,6 +16,7 @@ from coreward.plan import (
     Code,
     DriftCounter,
     Held,
+    HeldIrq,
     HeldThread,
     IrqChange,
     Level,
@@ -41,6 +42,7 @@ HOST = CONFIG.host
 TRACKING = CONFIG.mode("tracking")
 ENGINEERING = CONFIG.mode("engineering")
 NORMAL = Placement(HOUSEKEEPING, Policy.OTHER, 0)
+EVERY_CORE = frozenset(range(14))
 ACQUISITION = Placement(frozenset({2}), Policy.FIFO, 70)
 
 
@@ -57,7 +59,8 @@ def run(
 ) -> Plan:
     """Plan one snapshot; cache defaults to what the mode wants, so it adds no changes."""
     if cache is None:
-        cache = run(mode, held, cache=reset_cache()).held.cache
+        held_cache = run(mode, held, cache=reset_cache()).held.cache
+        cache = None if held_cache is None else held_cache.registers
     snapshot = Snapshot(cache=cache, **parts)  # type: ignore[arg-type]
     return plan(mode, HOST, snapshot, held or Held())
 
@@ -215,21 +218,31 @@ def test_interrupt_alias_routes_to_its_cores() -> None:
     vector = Irq(205, NIC, frozenset({1, 3}))
     result = run(irqs=(vector,))
     assert result.changes == (IrqChange(vector, HOUSEKEEPING, Code.PLACED),)
-    assert result.held.irqs == {205: HOUSEKEEPING}
+    assert result.held.irqs == {205: HeldIrq(HOUSEKEEPING, frozenset({1, 3}))}
     assert (result.changes[0].found, result.changes[0].expected) == ("cores 1,3", "cores 6-13")
 
 
 def test_held_interrupt_that_moved_is_drift() -> None:
     vector = Irq(205, NIC, frozenset({1, 3}))
-    (change,) = run(held=Held(irqs={205: HOUSEKEEPING}), irqs=(vector,)).changes
+    held = Held(irqs={205: HeldIrq(HOUSEKEEPING, HOUSEKEEPING)})
+    (change,) = run(held=held, irqs=(vector,)).changes
     assert (change.code, change.item) == (Code.DRIFT, f"irq 205 {NIC}")
 
 
-def test_interrupt_the_mode_no_longer_covers_goes_to_housekeeping() -> None:
+def test_interrupt_the_mode_no_longer_covers_gets_its_original_cores_back() -> None:
     vector = Irq(205, NIC, frozenset({2}))
-    result = run(ENGINEERING, held=Held(irqs={205: frozenset({2})}), irqs=(vector,))
-    assert result.changes == (IrqChange(vector, HOUSEKEEPING, Code.RELEASED),)
+    held = Held(irqs={205: HeldIrq(frozenset({2}), EVERY_CORE)})
+    result = run(ENGINEERING, held=held, irqs=(vector,))
+    assert result.changes == (IrqChange(vector, EVERY_CORE, Code.RELEASED),)
     assert not result.held.irqs
+    back = Irq(205, NIC, EVERY_CORE)
+    assert not run(ENGINEERING, held=held, irqs=(back,)).changes
+
+
+def test_interrupt_keeps_its_original_cores_across_modes() -> None:
+    vector = Irq(205, NIC, HOUSEKEEPING)
+    held = Held(irqs={205: HeldIrq(HOUSEKEEPING, EVERY_CORE)})
+    assert run(held=held, irqs=(vector,)).held.irqs[205].original == EVERY_CORE
 
 
 def test_interrupt_rule_that_matches_nothing_is_a_warning() -> None:
@@ -274,24 +287,25 @@ def test_cpu_without_an_igpu_gets_no_igpu_write() -> None:
 def test_held_cache_that_changed_is_drift() -> None:
     target = run(cache=reset_cache()).held.cache
     assert target is not None
-    changed = MappingProxyType(dict(target) | {Register(RegisterKind.CORE_CLASS, 3): 0})
+    changed = MappingProxyType(dict(target.registers) | {Register(RegisterKind.CORE_CLASS, 3): 0})
     (change,) = run(held=Held(cache=target), cache=changed).changes
     assert (change.code, change.item) == (Code.DRIFT, "cache")
     assert (change.found, change.expected) == ("core 3 class 0", "core 3 class 2")
 
 
 def test_released_resets_cache_and_gives_everything_back() -> None:
-    tracked = run(cache=reset_cache())
+    tracked = run(cache=reset_cache()).held.cache
+    assert tracked is not None
     acquisition = make_thread("cam:acq", cpus=frozenset({2}), policy=Policy.FIFO, priority=70)
     held = Held(
         threads={100: HeldThread(ACQUISITION, NORMAL)},
-        irqs={205: HOUSEKEEPING},
-        cache=tracked.held.cache,
+        irqs={205: HeldIrq(HOUSEKEEPING, HOUSEKEEPING)},
+        cache=tracked,
     )
     result = run(
         CONFIG.mode(RELEASED),
         held=held,
-        cache=tracked.held.cache,
+        cache=tracked.registers,
         threads=(acquisition,),
         irqs=(Irq(205, NIC, frozenset({7})),),
     )
@@ -301,6 +315,26 @@ def test_released_resets_cache_and_gives_everything_back() -> None:
     assert isinstance(cache_change, CacheChange) and cache_change.code is Code.RELEASED
     assert set(cache_change.writes.values()) == {ALL_WAYS, 0}
     assert (result.held.threads, result.held.irqs, result.held.cache) == ({}, {}, None)
+
+
+def test_released_cache_gets_its_values_from_before_coreward() -> None:
+    firmware = MappingProxyType(dict(reset_cache()) | {Register(RegisterKind.IGPU_MASK): 0x3})
+    tracked = run(cache=firmware).held.cache
+    assert tracked is not None and tracked.original[Register(RegisterKind.IGPU_MASK)] == 0x3
+    smaller = replace(TRACKING, cache_ways=MappingProxyType({2: 2}))
+    switched = run(smaller, held=Held(cache=tracked), cache=tracked.registers).held.cache
+    assert switched is not None and switched.original == tracked.original
+    (change,) = run(
+        CONFIG.mode(RELEASED), held=Held(cache=switched), cache=switched.registers
+    ).changes
+    assert isinstance(change, CacheChange)
+    assert change.writes[Register(RegisterKind.IGPU_MASK)] == 0x3
+
+
+def test_unreadable_cache_keeps_what_is_held() -> None:
+    tracked = run(cache=reset_cache()).held.cache
+    result = plan(TRACKING, HOST, Snapshot(), Held(cache=tracked))
+    assert result.held.cache == tracked
 
 
 def test_a_mode_without_cache_ways_leaves_a_cache_it_never_set_alone() -> None:

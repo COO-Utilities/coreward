@@ -204,7 +204,8 @@ What it adds is doing this by name, at the right moment, and keeping it that way
 2. **Check everything regularly.** Every 2 s it reads `/proc` and `/sys`, compares them with
    the active mode, puts back anything that changed and logs a warning.
 3. **Give it back.** Switching to another mode, or to `released`, undoes what the old mode set:
-   a thread gets back the core and priority it had before.
+   a thread gets back the core and priority it had before, an interrupt its cores, and each
+   cache register its value.
 
 It is Python with no dependencies beyond the standard library, runs as one systemd service
 holding only `CAP_SYS_NICE` and `CAP_SYS_RAWIO`, and logs to the journal; `coreward status`
@@ -341,10 +342,13 @@ masks for every mode.
 - **Switching:** `coreward mode <name>` validates the whole config, refuses if a `protect`
   thread of the current mode is alive (exit 2; `--force` overrides), writes the request, and
   waits for the daemon to confirm. Members of the operator group and root may switch.
-- **What a switch does:** threads the new mode covers are placed; threads it no longer covers
-  get back the core and priority they had before coreward placed them; interrupts it no longer
-  covers go to the housekeeping cores; cache classes coreward set and the new mode does not use
-  go back to every way for every core. Nothing coreward did not set is touched.
+- **What a switch does:** items the new mode covers are placed. Items it no longer covers get
+  back what they had before coreward first changed them: a thread its cores and priority, an
+  interrupt its cores, each cache register its value (the iGPU mask included). Nothing coreward
+  did not set is touched.
+- **Timer slack is the one thing not given back.** The kernel sets a thread's timer slack to 0
+  while it runs real-time and, when it leaves, to the slack the thread started with. A thread
+  that changed its own slack (`prctl(PR_SET_TIMERSLACK)`) must set it again after a release.
 - **After editing the config,** install the file and run `coreward mode <current mode>`: a
   request reloads the config.
 - **Restarts:** a restarted daemon resumes the requested mode and takes back what it had placed.

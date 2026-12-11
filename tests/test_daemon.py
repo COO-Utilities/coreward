@@ -24,7 +24,7 @@ from coreward.daemon import (
     held_from_report,
     held_report,
 )
-from coreward.plan import DRIFT_LIMIT, DRIFT_WINDOW_S, Held, HeldThread
+from coreward.plan import DRIFT_LIMIT, DRIFT_WINDOW_S, Held, HeldCache, HeldIrq, HeldThread
 from coreward.system import (
     CacheRead,
     Capability,
@@ -528,21 +528,21 @@ def test_a_status_that_cannot_be_written_is_logged_once(logs: pytest.LogCaptureF
 
 
 def test_held_state_survives_status_json() -> None:
+    class_2 = Register(RegisterKind.CORE_CLASS, 2)
     held = Held(
         threads={
             7: HeldThread(
                 Placement(frozenset({2}), Policy.FIFO, 70), Placement(None, Policy.OTHER, 0)
             )
         },
-        irqs={205: HOUSEKEEPING},
-        cache={Register(RegisterKind.CORE_CLASS, 2): 1},
+        irqs={205: HeldIrq(HOUSEKEEPING, frozenset(range(14)))},
+        cache=HeldCache(MappingProxyType({class_2: 1}), MappingProxyType({class_2: 0})),
     )
     rebuilt = held_from_report(json.loads(json.dumps(held_report(held))))
-    assert (dict(rebuilt.threads), dict(rebuilt.irqs), dict(rebuilt.cache or {})) == (
-        dict(held.threads),
-        dict(held.irqs),
-        dict(held.cache or {}),
-    )
+    assert (dict(rebuilt.threads), dict(rebuilt.irqs)) == (dict(held.threads), dict(held.irqs))
+    assert rebuilt.cache is not None and held.cache is not None
+    assert dict(rebuilt.cache.registers) == dict(held.cache.registers)
+    assert dict(rebuilt.cache.original) == dict(held.cache.original)
 
 
 def test_unreadable_held_state_starts_empty(logs: pytest.LogCaptureFixture) -> None:

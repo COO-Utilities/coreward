@@ -114,8 +114,8 @@ the tables and charts were drawn from.
 - **Leaving a real-time policy resets a thread's timer slack.** When coreward released the probe
   from fifo, its timer slack read 50,000 ns, the kernel's default, although the probe had set
   1 ns. This happened in every run. A thread that sets its own slack gets it back only if it sets
-  it again; the bench does that after each switch. Restoring it on release is a known gap in
-  coreward.
+  it again; the bench does that after each switch. coreward leaves this to the thread (README,
+  Modes).
 - **Interrupts on core 4 followed the probe's own wakes:** about 1,000 per second in `idle` and
   `intruder` (the timer that wakes it, or a signal from another core), close to none in `busy`.
   None came from devices, because nothing used the network during the runs.
