@@ -284,6 +284,20 @@ How threads are matched:
 The kernel thread that handles an interrupt follows the interrupt's cores; set its priority with
 a thread rule without `cpu`, named `irq/*-<handler>`.
 
+Given several cores, the kernel delivers each interrupt to one of them, and a network card with
+one queue per core can end up on a different core each time a connection is made. To keep a
+device on one known core, give its rule a single core, for example `cpus = "13"`. The receive
+work for its packets follows the interrupt to that core, unless RPS or threaded NAPI is turned
+on for the interface. `coreward status` shows the core each interrupt fires on:
+`cores 6-13, fires on core 9`.
+
+That core may be a shielded one: routing a network card's interrupts to the core of the thread
+that reads its socket keeps the arriving data in that core's cache. On a PREEMPT_RT kernel each
+interrupt is handled by a kernel thread at fifo 50. Below a reader with a higher priority it
+runs only while the reader waits, which suits a reader that sleeps in `poll()` or `recv()`; a
+reader that spins needs the interrupt thread above it, set with an `irq/*-<handler>` thread
+rule.
+
 ### Cache ways, worked through
 
 Each core listed in a mode's `cache_ways` gets its own class of service with a contiguous run of
@@ -334,7 +348,7 @@ masks for every mode.
 | Command | What it does |
 |---|---|
 | `coreward check` | Validate the config and print each mode's cache masks. No root needed |
-| `coreward status` | The active mode, everything it covers with ok or FAIL, and current problems |
+| `coreward status` | The active mode, everything it covers with ok or FAIL (and for interrupts, the core each fires on), and current problems |
 | `coreward verify [--strict]` | Like status, but lists only what differs, and exits 5 if anything does or an error is active. `--strict` also fails on warnings |
 | `coreward mode` | Print the active mode and where it came from |
 | `coreward mode <name> [--force]` | Switch to a mode and wait for the daemon to apply it |

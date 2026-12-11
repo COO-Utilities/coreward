@@ -102,13 +102,15 @@ def test_thread_that_exits_before_its_affinity_is_read_is_skipped(fake_host: Fak
 
 
 def test_interrupts_with_handlers_are_read_in_order(fake_host: FakeHost) -> None:
-    fake_host.irq(205, "mlx5_comp0@pci:0000:02:00.1", "1,3")
+    fake_host.irq(205, "mlx5_comp0@pci:0000:02:00.1", "1,3", effective="3")
     fake_host.irq(9, "", "0-13")
     (fake_host.root / "sys/kernel/irq/77").mkdir()  # freed while being read
     fake_host.irq(124, "PCIe PME,aerdrv", "0-13")
+    fake_host.irq(130, "i801_smbus", "0-13", effective="")
     assert read_irqs(fake_host.root) == [
         Irq(124, "PCIe PME,aerdrv", frozenset(range(14))),
-        Irq(205, "mlx5_comp0@pci:0000:02:00.1", frozenset({1, 3})),
+        Irq(130, "i801_smbus", frozenset(range(14))),
+        Irq(205, "mlx5_comp0@pci:0000:02:00.1", frozenset({1, 3}), frozenset({3})),
     ]
 
 

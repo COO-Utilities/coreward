@@ -114,11 +114,16 @@ class Thread:
 
 @dataclass(frozen=True)
 class Irq:
-    """One interrupt: its number, its name in /proc/interrupts and the cores it may run on."""
+    """One interrupt: its number, its name in /proc/interrupts and the cores it may run on.
+
+    ``effective`` is where the kernel delivers it now, one core of ``cpus`` on x86; None when the
+    kernel does not report it. It is shown, never compared: audits check ``cpus`` only.
+    """
 
     number: int
     name: str
     cpus: frozenset[int]
+    effective: frozenset[int] | None = None
 
     def __str__(self) -> str:
         return f"irq {self.number} {self.name}"
@@ -326,14 +331,26 @@ def read_irqs(root: Path = ROOT) -> list[Irq]:
     """
     irqs = []
     for directory in (root / "sys/kernel/irq").iterdir():
+        affinity = root / "proc/irq" / directory.name
         try:
             name = _read(directory / "actions").strip()
-            cpus = _read(root / "proc/irq" / directory.name / "smp_affinity_list").strip()
+            cpus = _read(affinity / "smp_affinity_list").strip()
         except _GONE:
             continue
         if name:
-            irqs.append(Irq(int(directory.name), name, parse_cpus(cpus)))
+            effective = _read_optional_cpus(affinity / "effective_affinity_list")
+            irqs.append(Irq(int(directory.name), name, parse_cpus(cpus), effective))
     return sorted(irqs, key=lambda irq: irq.number)
+
+
+def _read_optional_cpus(path: Path) -> frozenset[int] | None:
+    # Kernels without CONFIG_GENERIC_IRQ_EFFECTIVE_AFF_MASK have no such file, and an interrupt
+    # that is not active can list no core
+    try:
+        cpus = _read(path).strip()
+    except _GONE:
+        return None
+    return parse_cpus(cpus) if cpus else None
 
 
 # Cache

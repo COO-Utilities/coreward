@@ -292,7 +292,17 @@ def _items(result: Plan, snapshot: Snapshot, cache: str) -> list[Report]:
     if held.cache is not None:
         expected[CACHE_ITEM] = cache
     changes = {change.item: change for change in result.changes}
-    return [_item(item, wanted, changes.get(item)) for item, wanted in expected.items()]
+    items = [_item(item, wanted, changes.get(item)) for item, wanted in expected.items()]
+    # Where each interrupt fires now: a rule allows several cores, the kernel picks one
+    fires_on = {
+        str(irq): cores_text(irq.effective)
+        for irq in (irqs[number] for number in held.irqs)
+        if irq.effective
+    }
+    return [
+        item | {"fires_on": fires_on[item["item"]]} if item["item"] in fires_on else item
+        for item in items
+    ]
 
 
 def _item(item: str, expected: str, change: Change | None) -> Report:
@@ -320,7 +330,8 @@ def _item_lines(report: Report) -> list[str]:
     width = max((len(item["item"]) for item in report["items"]), default=0)
     lines = []
     for item in report["items"]:
-        detail = item["found"] if item["ok"] else f"{item['found']}; expected {item['expected']}"
+        found = item["found"] + (f", fires on {item['fires_on']}" if "fires_on" in item else "")
+        detail = found if item["ok"] else f"{found}; expected {item['expected']}"
         lines.append(f"{_verdict(item['ok'])}  {item['item']:{width}}  {detail}")
     return lines
 
