@@ -38,6 +38,8 @@ from coreward.plan import (
     Code,
     DriftCounter,
     Held,
+    HeldCache,
+    HeldIrq,
     HeldThread,
     IrqChange,
     Level,
@@ -205,7 +207,9 @@ class Daemon:
         if cache_read is CacheRead.SHARED and held is not None and snapshot.cache is not None:
             # The class registers were not read: take them to be what coreward set
             classes = {
-                key: value for key, value in held.items() if key.kind is RegisterKind.CORE_CLASS
+                key: value
+                for key, value in held.registers.items()
+                if key.kind is RegisterKind.CORE_CLASS
             }
             snapshot = replace(snapshot, cache=MappingProxyType(classes | dict(snapshot.cache)))
         result = plan(mode, host, snapshot, self._held)
@@ -360,7 +364,7 @@ class Problems:
 # Helpers
 
 
-def _cache_read(mode: Mode, held: Registers | None, *, switching: bool) -> CacheRead:
+def _cache_read(mode: Mode, held: HeldCache | None, *, switching: bool) -> CacheRead:
     # Reading a core's class register interrupts that core. Only coreward writes it, and a
     # reboot that resets it also restarts coreward, so it is read on a switch or while coreward
     # has set nothing yet, and otherwise taken as set
@@ -442,12 +446,16 @@ def held_report(held: Held) -> Report:
             }
             for tid, thread in held.threads.items()
         },
-        "irqs": {str(number): format_cpus(cpus) for number, cpus in held.irqs.items()},
+        "irqs": {
+            str(number): {"cpus": format_cpus(irq.cpus), "original": format_cpus(irq.original)}
+            for number, irq in held.irqs.items()
+        },
         "cache": None
         if held.cache is None
-        else [
-            [str(register.kind), register.index, value] for register, value in held.cache.items()
-        ],
+        else {
+            "registers": _registers_report(held.cache.registers),
+            "original": _registers_report(held.cache.original),
+        },
     }
 
 
@@ -464,13 +472,24 @@ def held_from_report(report: Report) -> Held:
             }
         ),
         irqs=MappingProxyType(
-            {int(number): parse_cpus(cpus) for number, cpus in report["irqs"].items()}
+            {
+                int(number): HeldIrq(parse_cpus(irq["cpus"]), parse_cpus(irq["original"]))
+                for number, irq in report["irqs"].items()
+            }
         ),
         cache=None
         if cache is None
-        else MappingProxyType(
-            {Register(RegisterKind(kind), int(index)): int(value) for kind, index, value in cache}
-        ),
+        else HeldCache(_registers(cache["registers"]), _registers(cache["original"])),
+    )
+
+
+def _registers_report(registers: Registers) -> list[list[str | int]]:
+    return [[str(register.kind), register.index, value] for register, value in registers.items()]
+
+
+def _registers(report: list[list[str | int]]) -> Registers:
+    return MappingProxyType(
+        {Register(RegisterKind(str(kind)), int(index)): int(value) for kind, index, value in report}
     )
 
 

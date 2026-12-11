@@ -190,12 +190,28 @@ class HeldThread:
 
 
 @dataclass(frozen=True)
+class HeldIrq:
+    """An interrupt coreward routed: the cores it set and the ones to give back on release."""
+
+    cpus: frozenset[int]
+    original: frozenset[int]
+
+
+@dataclass(frozen=True)
+class HeldCache:
+    """The cache registers coreward set, and each one's value before coreward first wrote it."""
+
+    registers: Registers
+    original: Registers
+
+
+@dataclass(frozen=True)
 class Held:
     """What coreward set and still owns, keyed by tid and interrupt number."""
 
     threads: Mapping[int, HeldThread] = field(default_factory=lambda: MappingProxyType({}))
-    irqs: Mapping[int, frozenset[int]] = field(default_factory=lambda: MappingProxyType({}))
-    cache: Registers | None = None
+    irqs: Mapping[int, HeldIrq] = field(default_factory=lambda: MappingProxyType({}))
+    cache: HeldCache | None = None
 
 
 @dataclass(frozen=True)
@@ -356,19 +372,18 @@ def _pattern(rule: IrqRule, host: Host) -> str:
     return host.interrupts.get(rule.name, rule.name)
 
 
-def _plan_irq(
-    mode: Mode, host: Host, irq: Irq, held: frozenset[int] | None
-) -> Step[frozenset[int]]:
+def _plan_irq(mode: Mode, host: Host, irq: Irq, held: HeldIrq | None) -> Step[HeldIrq]:
     rules = _irq_rules(mode, host, irq)
     if not rules:
-        if held is None or irq.cpus == host.housekeeping:
+        if held is None or irq.cpus == held.original:
             return Step()
-        return Step(IrqChange(irq, host.housekeeping, Code.RELEASED))
+        return Step(IrqChange(irq, held.original, Code.RELEASED))
     target = rules[0][1].cpus
-    code = _code(held, target, irq.cpus == target)
+    original = irq.cpus if held is None else held.original
+    code = _code(None if held is None else held.cpus, target, irq.cpus == target)
     return Step(
         change=None if code is None else IrqChange(irq, target, code),
-        held=target,
+        held=HeldIrq(target, original),
         problems=_overlap(str(irq), [label for label, _ in rules]),
     )
 
@@ -390,29 +405,44 @@ def _unmatched_irqs(mode: Mode, host: Host, irqs: Sequence[Irq]) -> list[Problem
 
 
 def _plan_cache(
-    mode: Mode, host: Host, snapshot: Snapshot, held: Registers | None
-) -> Step[Registers]:
+    mode: Mode, host: Host, snapshot: Snapshot, held: HeldCache | None
+) -> Step[HeldCache]:
     # Like threads and interrupts, the cache is only touched when a mode asks for it, or to give
     # back what coreward set for an earlier mode
     if host.cache_ways is None or (not mode.cache_ways and held is None):
         return Step()
     if (found := snapshot.cache) is None:
+        # Keep what is held, so the registers can still be given back once readable again
         missing = snapshot.cache_unavailable or NOT_READ
         problem = Problem(
             Level.WARNING, Code.CACHE_UNAVAILABLE, CACHE_ITEM, missing.reason, missing.detail
         )
-        return Step(problems=(problem,))
+        return Step(held=held, problems=(problem,))
+    if not mode.cache_ways and held is not None:
+        # Give each register back the value it had before coreward first wrote it, then hold
+        # nothing, as for a released thread
+        writes = _differing(held.original, found)
+        return Step(CacheChange(found, writes, Code.RELEASED) if writes else None)
     cores = [register.index for register in found if register.kind is RegisterKind.CORE_CLASS]
     igpu = Register(RegisterKind.IGPU_MASK) in found
     target = _cache_registers(cache_layout(mode, host.cache_ways), cores, igpu)
-    writes = {register: value for register, value in target.items() if found.get(register) != value}
-    if not mode.cache_ways:
-        # Every way to every core, then hold nothing, as for a released thread
-        release = CacheChange(found, MappingProxyType(writes), Code.RELEASED) if writes else None
-        return Step(release)
-    code = _code(held, target, not writes)
-    change = None if code is None else CacheChange(found, MappingProxyType(writes), code)
-    return Step(change, target)
+    # A register is added the first time a mode writes it, with the value found then
+    original = dict(held.original) if held is not None else {}
+    original |= {
+        register: found[register]
+        for register in target.keys() - original.keys()
+        if register in found
+    }
+    writes = _differing(target, found)
+    code = _code(None if held is None else held.registers, target, not writes)
+    change = None if code is None else CacheChange(found, writes, code)
+    return Step(change, HeldCache(target, MappingProxyType(original)))
+
+
+def _differing(values: Registers, found: Registers) -> Registers:
+    return MappingProxyType(
+        {register: value for register, value in values.items() if found.get(register) != value}
+    )
 
 
 def _cache_registers(layout: CacheLayout, cores: Iterable[int], igpu: bool) -> Registers:

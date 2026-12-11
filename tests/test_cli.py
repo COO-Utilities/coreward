@@ -31,7 +31,8 @@ def run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str]:
 def test_check_passes_on_the_example(capsys: pytest.CaptureFixture[str]) -> None:
     code, out = run(capsys, "check", "--config", str(EXAMPLE))
     assert code == ExitCode.OK
-    assert "ok    mode tracking" in out and "core 2 0xe00" in out
+    assert "ok    mode tracking: Camera acquisition, tracking loop and mirror" in out
+    assert "core 2 0xe00" in out
 
 
 def test_check_json_is_one_document(capsys: pytest.CaptureFixture[str]) -> None:

@@ -1,8 +1,9 @@
 # A complete coreward host config, with every key explained.
 #
 # One file describes one host: what the machine is ([host]) and the ways it can be used
-# ([modes.<name>]). The instrument keeps it under version control and installs it to
-# /etc/coreward/coreward.toml. Check it any time, without root:  coreward check --config <file>
+# ([modes.<name>]). Keep it under version control with the application that uses it, and
+# install it to /etc/coreward/coreward.toml. Check it any time, without root:
+#   coreward check --config <file>
 #
 # The values describe an imagined 14-core host (cores 0-13) with a 12-way L3 cache and a fast
 # network card feeding a camera. Replace them with your own.

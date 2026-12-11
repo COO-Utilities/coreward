@@ -67,7 +67,7 @@ class Mode:
     """How the machine is used: thread rules, interrupt routing and cache ways per core."""
 
     name: str
-    description: str
+    description: str = ""
     threads: tuple[ThreadRule, ...] = ()
     irqs: tuple[IrqRule, ...] = ()
     cache_ways: Mapping[int, int] = field(default_factory=lambda: MappingProxyType({}))
@@ -267,7 +267,7 @@ def _mode(name: str, table: _Table) -> Mode:
             table.fail(f"cache_ways keys must be core numbers, not {', '.join(bad)}")
         return Mode(
             name=name,
-            description=table.take("description", str),
+            description=table.get("description", str, ""),
             threads=tuple(_thread_rule(rule) for rule in table.tables("thread")),
             irqs=tuple(_irq_rule(rule) for rule in table.tables("irq")),
             cache_ways=MappingProxyType({int(core): count for core, count in ways.items()}),
