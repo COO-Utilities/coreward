@@ -34,6 +34,8 @@ STATUS_PERMISSIONS: Final = 0o644
 RUNTIME_FILE_LIMIT: Final = 1024 * 1024  # bytes; status.json is a few kilobytes
 KERNEL_THREAD_FLAG: Final = 0x00200000  # PF_KTHREAD in the flags field of /proc/<pid>/stat
 UNIT_SUFFIXES: Final = (".service", ".scope")
+REALTIME_FILE: Final = Path("sys/kernel/realtime")  # "1" on PREEMPT_RT kernels, absent otherwise
+CGROUP2_FILE: Final = Path("sys/fs/cgroup/cgroup.controllers")  # only in the unified hierarchy
 
 # Intel L3 cache allocation registers (MSRs)
 WAY_MASK_MSR: Final = 0xC90  # IA32_L3_QOS_MASK_0; class n is at 0xC90 + n
@@ -41,6 +43,10 @@ CORE_CLASS_MSR: Final = 0xC8F  # IA32_PQR_ASSOC; the class is in the high 32 bit
 IGPU_MASK_MSR: Final = 0x18B0
 MSR_BYTES: Final = 8
 LOW_32_BITS: Final = 0xFFFF_FFFF
+RESCTRL_SCHEMATA: Final = Path("sys/fs/resctrl/schemata")  # exists only while resctrl is mounted
+# Read instead of /proc/cpuinfo, which asks every core for its clock, shielded cores included
+CPU_MODALIAS: Final = Path("sys/devices/system/cpu/modalias")
+INTEL_VENDOR: Final = ",ven0000"  # X86_VENDOR_INTEL in the modalias, "cpu:type:x86,ven0000fam..."
 
 # Process connector (linux/cn_proc.h): events for renames (comm) and new programs (exec)
 NETLINK_CONNECTOR: Final = 11
@@ -158,6 +164,23 @@ MsrWriter = Callable[[int, int, int], None]  # (core, address, value); raises OS
 Report = dict[str, Any]
 
 
+@dataclass(frozen=True)
+class Unavailable:
+    """Why the host lacks something coreward uses: a short reason, and detail for the log."""
+
+    reason: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class Capability:
+    """Something a host may lack, as the daemon logs it at start; ok is False when it is lacking."""
+
+    name: str
+    ok: bool
+    detail: str
+
+
 class CacheRead(StrEnum):
     """Which cache registers a snapshot reads.
 
@@ -174,30 +197,34 @@ class CacheRead(StrEnum):
 class Snapshot:
     """Everything coreward manages, read at one moment.
 
-    cache holds every register coreward may write, or is None when the registers cannot be read.
-    isolated is None when the kernel's isolated cores were not read.
+    cache holds every register coreward may write, or is None when they were not read or
+    cache_unavailable says why they cannot be used. isolated is None when the kernel's isolated
+    cores were not read.
     """
 
     threads: tuple[Thread, ...] = ()
     irqs: tuple[Irq, ...] = ()
     cache: Registers | None = None
+    cache_unavailable: Unavailable | None = None
     isolated: frozenset[int] | None = None
 
 
 def read_snapshot(host: Host, root: Path = ROOT, cache_read: CacheRead = CacheRead.ALL) -> Snapshot:
     """Read everything coreward manages on this host, and the cache registers asked for."""
     cpu = root / "sys/devices/system/cpu"
-    cache = None
+    cache = unavailable = None
     if host.cache_ways is not None and cache_read is not CacheRead.NONE:
         cores = _read_cpus(cpu / "online") if cache_read is CacheRead.ALL else frozenset()
-        # One class per shielded core plus class 0 is the most a mode can use
-        cache = read_cache(
-            msr_reader(root), host.package_core, cores, classes=len(host.shielded) + 1
-        )
+        match read_host_cache(host, cores, root):
+            case Unavailable() as missing:
+                unavailable = missing
+            case registers:
+                cache = registers
     return Snapshot(
         threads=tuple(read_threads(root)),
         irqs=tuple(read_irqs(root)),
         cache=cache,
+        cache_unavailable=unavailable,
         isolated=_read_cpus(cpu / "isolated"),
     )
 
@@ -356,30 +383,83 @@ def _read_optional_cpus(path: Path) -> frozenset[int] | None:
 # Cache
 
 
+def read_host_cache(host: Host, cores: Iterable[int], root: Path = ROOT) -> Registers | Unavailable:
+    """Read the cache registers of this host, or say why they cannot be used."""
+    if refused := cache_refusal(root):
+        return refused
+    # One class per shielded core plus class 0 is the most a mode can use
+    return read_cache(msr_reader(root), host.package_core, cores, classes=len(host.shielded) + 1)
+
+
+def cache_refusal(root: Path = ROOT) -> Unavailable | None:
+    """Return why coreward must not touch the cache registers on this host, or None if it may."""
+    if (root / RESCTRL_SCHEMATA).exists():
+        return Unavailable(
+            "resctrl is mounted at /sys/fs/resctrl",
+            "while it is mounted the kernel sets each core's class of service itself as tasks "
+            "switch, and would undo coreward's; unmount it (umount /sys/fs/resctrl) to let "
+            "coreward manage the cache",
+        )
+    try:
+        intel = INTEL_VENDOR in _read(root / CPU_MODALIAS)
+    except FileNotFoundError:
+        intel = False
+    if intel:
+        return None
+    return Unavailable(
+        "the CPU is not Intel",
+        "coreward partitions the cache through Intel's L3 allocation registers (MSRs); other "
+        "CPUs share their cache differently",
+    )
+
+
 def read_cache(
     read_msr: MsrReader, package_core: int, cores: Iterable[int], classes: int
-) -> Registers | None:
-    """Read the cache registers, or return None if they cannot be read (no root, no msr module).
+) -> Registers | Unavailable:
+    """Read the cache registers, or say why they cannot be read.
 
     The way masks and the iGPU mask are the same on every core, so they are read on
     package_core; the class register of each of cores is read on that core. The iGPU mask is
     included only on CPUs that have one (integrated graphics).
     """
-    try:
-        values = {
-            Register(RegisterKind.WAY_MASK, clos): read_msr(package_core, WAY_MASK_MSR + clos)
-            for clos in range(classes)
-        }
-        values |= {
-            Register(RegisterKind.CORE_CLASS, core): read_msr(core, CORE_CLASS_MSR) >> 32
-            for core in cores
-        }
-    except OSError:
-        return None
+    reads = [
+        (Register(RegisterKind.WAY_MASK, clos), package_core, WAY_MASK_MSR + clos)
+        for clos in range(classes)
+    ]
+    reads += [(Register(RegisterKind.CORE_CLASS, core), core, CORE_CLASS_MSR) for core in cores]
+    values: dict[Register, int] = {}
+    for register, core, address in reads:
+        try:
+            value = read_msr(core, address)
+        except OSError as error:
+            return _msr_unavailable(error, core, address, classes)
+        values[register] = value >> 32 if register.kind is RegisterKind.CORE_CLASS else value
     # Reading a register the CPU lacks fails, which here just means there is no iGPU
     with contextlib.suppress(OSError):
         values[Register(RegisterKind.IGPU_MASK)] = read_msr(package_core, IGPU_MASK_MSR)
     return MappingProxyType(values)
+
+
+def _msr_unavailable(error: OSError, core: int, address: int, classes: int) -> Unavailable:
+    match error.errno:
+        case errno.ENOENT:
+            return Unavailable(
+                "no /dev/cpu/<n>/msr: the msr module is not loaded",
+                "coreward reads and writes the cache registers through the msr driver; run "
+                "'modprobe msr', and list msr in /etc/modules-load.d to load it at boot",
+            )
+        case errno.EACCES | errno.EPERM:
+            return Unavailable(
+                "no permission to read the cache registers",
+                "/dev/cpu/<n>/msr needs root with CAP_SYS_RAWIO; the coreward service has it, "
+                "a command run as another user does not",
+            )
+        case _:
+            return Unavailable(
+                f"cannot read MSR {address:#x} on core {core} ({error.strerror or error})",
+                "the CPU refused the register: it has no L3 cache allocation, or fewer than "
+                f"{classes} classes of service (one per shielded core, plus class 0)",
+            )
 
 
 def msr_reader(root: Path = ROOT) -> MsrReader:
@@ -393,6 +473,83 @@ def msr_reader(root: Path = ROOT) -> MsrReader:
         return int.from_bytes(data, "little")
 
     return read
+
+
+# Capabilities
+
+
+def read_capabilities(host: Host, root: Path = ROOT) -> tuple[Capability, ...]:
+    """Read what this host offers of what coreward uses, explained for the start-up log."""
+    return (_realtime(root), _cgroup2(root), _irq_effective(root), _cache(host, root))
+
+
+def _realtime(root: Path) -> Capability:
+    with contextlib.suppress(FileNotFoundError):
+        if _read(root / REALTIME_FILE).strip() == "1":
+            return Capability(
+                "kernel",
+                True,
+                "real-time (PREEMPT_RT): interrupt handlers run as threads and most kernel code "
+                "can be preempted, so a fifo thread on a shielded core wakes with a short, "
+                "steady delay",
+            )
+    return Capability(
+        "kernel",
+        False,
+        "not real-time (no /sys/kernel/realtime): placement works the same, but kernel code "
+        "that cannot be preempted adds longer, less predictable wake-up delays",
+    )
+
+
+def _cgroup2(root: Path) -> Capability:
+    if (root / CGROUP2_FILE).exists():
+        return Capability(
+            "cgroup",
+            True,
+            "v2: a thread's systemd unit is read from /proc/<pid>/cgroup, so rules with a unit "
+            "can match",
+        )
+    return Capability(
+        "cgroup",
+        False,
+        "no cgroup v2 at /sys/fs/cgroup: rules with a unit cannot match, since a thread's "
+        "systemd unit is read from the cgroup v2 line of /proc/<pid>/cgroup; rules without a "
+        "unit work",
+    )
+
+
+def _irq_effective(root: Path) -> Capability:
+    if next((root / "proc/irq").glob("*/effective_affinity_list"), None):
+        return Capability(
+            "interrupts",
+            True,
+            "the kernel reports the core each interrupt fires on "
+            "(/proc/irq/<n>/effective_affinity_list); status and verify show it",
+        )
+    return Capability(
+        "interrupts",
+        False,
+        "the kernel does not report the core each interrupt fires on; routing works, and "
+        "status shows only the cores asked for",
+    )
+
+
+def _cache(host: Host, root: Path) -> Capability:
+    if host.cache_ways is None:
+        return Capability("cache", True, "not used: [host] has no cache_ways")
+    match read_host_cache(host, (), root):
+        case Unavailable(reason, detail):
+            skipped = "the cache is skipped, threads and interrupts are unaffected"
+            return Capability("cache", False, f"{reason}; {detail}; {skipped}")
+        case registers:
+            igpu = Register(RegisterKind.IGPU_MASK) in registers
+            return Capability(
+                "cache",
+                True,
+                f"Intel L3 allocation through /dev/cpu/<n>/msr, {host.cache_ways} ways: way masks "
+                f"at {WAY_MASK_MSR:#x}+n, each core's class at {CORE_CLASS_MSR:#x}, "
+                + (f"integrated GPU mask at {IGPU_MASK_MSR:#x}" if igpu else "no integrated GPU"),
+            )
 
 
 # Changing the system
@@ -458,6 +615,10 @@ class LiveSystem:
     def thread(self, tid: int) -> Thread | None:
         """Read one thread, or return None if it has exited."""
         return read_thread(tid, self.root)
+
+    def capabilities(self, host: Host) -> tuple[Capability, ...]:
+        """Read what this host offers of what coreward uses."""
+        return read_capabilities(host, self.root)
 
     def request(self) -> Request | None:
         """Return the mode last requested."""

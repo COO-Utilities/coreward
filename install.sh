@@ -31,7 +31,7 @@ if [ "$major" -lt "$MIN_KERNEL_MAJOR" ] ||
     fail "coreward needs Linux $MIN_KERNEL_MAJOR.$MIN_KERNEL_MINOR or newer, this is $kernel"
 fi
 [ "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs ] ||
-    fail "coreward needs cgroup v2 (the unified hierarchy) mounted at /sys/fs/cgroup"
+    echo "install.sh: warning: no cgroup v2 at /sys/fs/cgroup; thread rules with a unit cannot match" >&2
 systemd=$(systemctl --version 2>/dev/null | awk 'NR == 1 {print $2}')
 [ "${systemd:-0}" -ge "$MIN_SYSTEMD" ] 2>/dev/null ||
     fail "coreward needs systemd $MIN_SYSTEMD or newer, this is ${systemd:-not systemd}"

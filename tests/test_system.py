@@ -1,6 +1,7 @@
 """Reading and changing the system: fake roots for files, dicts for MSRs, and the live host."""
 
 import ctypes
+import errno
 import os
 import struct
 import threading
@@ -8,7 +9,7 @@ from dataclasses import replace
 
 import pytest
 
-from conftest import EXAMPLE, HOUSEKEEPING, FakeHost
+from conftest import AMD_MODALIAS, EXAMPLE, HOUSEKEEPING, NIC, FakeHost
 from coreward import system
 from coreward.config import Policy, load
 from coreward.system import (
@@ -26,10 +27,13 @@ from coreward.system import (
     Register,
     RegisterKind,
     Thread,
+    Unavailable,
     UnsafeFileError,
     _proc_events,  # parsing is worth testing on its own
+    cache_refusal,
     msr_reader,
     read_cache,
+    read_capabilities,
     read_irqs,
     read_request,
     read_snapshot,
@@ -161,11 +165,22 @@ def test_cpu_without_an_igpu_has_no_igpu_register() -> None:
     }
 
 
-def test_unreadable_cache_is_none() -> None:
-    def denied(core: int, address: int) -> int:
-        raise PermissionError(f"core {core} register {address:#x}")
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (PermissionError(errno.EACCES, "denied"), "no permission to read the cache registers"),
+        (FileNotFoundError(errno.ENOENT, "missing"), "the msr module is not loaded"),
+        (OSError(errno.EIO, "Input/output error"), "cannot read MSR 0xc91 on core 0"),
+    ],
+)
+def test_unreadable_cache_says_why(error: OSError, reason: str) -> None:
+    def refuse_class_1(_core: int, address: int) -> int:
+        if address == WAY_MASK_MSR + 1:
+            raise error
+        return 0
 
-    assert read_cache(denied, 0, cores=[0], classes=2) is None
+    missing = read_cache(refuse_class_1, 0, cores=[0], classes=2)
+    assert isinstance(missing, Unavailable) and reason in missing.reason and missing.detail
 
 
 def test_snapshot_reads_isolation_and_skips_cache_without_host_cache(fake_host: FakeHost) -> None:
@@ -192,6 +207,47 @@ def test_snapshot_reads_class_registers_only_when_asked(
     read.clear()
     read_snapshot(HOST, fake_host.root, CacheRead.ALL)
     assert {core for core, address in read if address == CORE_CLASS_MSR} == set(range(14))
+
+
+def test_cache_is_refused_while_resctrl_is_mounted(
+    fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert cache_refusal(fake_host.root) is None
+    (fake_host.root / "sys/fs/resctrl").mkdir(parents=True)
+    assert cache_refusal(fake_host.root) is None
+    (fake_host.root / "sys/fs/resctrl/schemata").write_text("L3:0=fff\n", encoding="utf-8")
+    monkeypatch.setattr(system, "msr_reader", lambda root: pytest.fail("read an MSR"))
+    snapshot = read_snapshot(HOST, fake_host.root)
+    assert snapshot.cache is None
+    assert snapshot.cache_unavailable is not None
+    assert snapshot.cache_unavailable.reason == "resctrl is mounted at /sys/fs/resctrl"
+
+
+def test_cache_is_refused_on_cpus_other_than_intel(fake_host: FakeHost) -> None:
+    modalias = fake_host.root / "sys/devices/system/cpu/modalias"
+    modalias.write_text(f"cpu:type:x86,{AMD_MODALIAS}\n", encoding="utf-8")
+    for _ in range(2):
+        refused = cache_refusal(fake_host.root)
+        assert refused is not None and refused.reason == "the CPU is not Intel"
+        modalias.unlink(missing_ok=True)
+
+
+def test_capabilities_say_what_the_host_offers(
+    fake_host: FakeHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(system, "msr_reader", lambda root: lambda core, address: 0)
+    lacking = {item.name for item in read_capabilities(HOST, fake_host.root) if not item.ok}
+    assert lacking == {"kernel", "cgroup", "interrupts"}
+    (fake_host.root / "sys/kernel/realtime").write_text("1\n", encoding="utf-8")
+    (fake_host.root / "sys/fs/cgroup").mkdir(parents=True)
+    (fake_host.root / "sys/fs/cgroup/cgroup.controllers").write_text("cpu\n", encoding="utf-8")
+    fake_host.irq(205, NIC, "6-13", effective="6")
+    found = {item.name: item for item in read_capabilities(HOST, fake_host.root)}
+    assert all(item.ok for item in found.values())
+    assert "integrated GPU mask at 0x18b0" in found["cache"].detail
+    assert read_capabilities(replace(HOST, cache_ways=None), fake_host.root)[-1].detail == (
+        "not used: [host] has no cache_ways"
+    )
 
 
 def test_requests_are_told_apart_even_when_repeated(fake_host: FakeHost) -> None:

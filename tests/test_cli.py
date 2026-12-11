@@ -117,10 +117,7 @@ def test_status_shows_each_item_and_the_problems(
         "ok    cam:acq tid 501                      core 2, fifo 70",
         "ok    track:loop tid 601                   core 3, fifo 60",
         f"ok    irq 205 {NIC}  cores 6-13",
-        (
-            "warning [cache-unavailable] cache: "
-            "cannot read the registers (needs root and the msr module)"
-        ),
+        "warning [cache-unavailable] cache: no /dev/cpu/<n>/msr: the msr module is not loaded",
         STOPPED,
     ]
 

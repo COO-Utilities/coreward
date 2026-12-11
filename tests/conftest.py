@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Final
 
 import pytest
 
@@ -57,6 +58,10 @@ def fixture_write_config(tmp_path: Path) -> ConfigWriter:
     return write
 
 
+INTEL_MODALIAS: Final = "ven0000fam0006mod00BF:feature:,0000,0001"
+AMD_MODALIAS: Final = "ven0002fam0019mod0061:feature:,0000,0001"
+
+
 class FakeHost:
     """A fake /proc, /sys and /run tree, shaped like the kernel's, plus thread affinities."""
 
@@ -67,6 +72,7 @@ class FakeHost:
         cpu.mkdir(parents=True)
         (cpu / "online").write_text(f"0-{cores - 1}\n", encoding="utf-8")
         (cpu / "isolated").write_text("\n", encoding="utf-8")
+        (cpu / "modalias").write_text(f"cpu:type:x86,{INTEL_MODALIAS}\n", encoding="utf-8")
         (root / "sys/kernel/irq").mkdir(parents=True)
         (root / "proc").mkdir(exist_ok=True)
 

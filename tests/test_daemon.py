@@ -17,6 +17,7 @@ from conftest import ALL_WAYS, EXAMPLE, HOUSEKEEPING, NIC, ConfigWriter, make_th
 from coreward.config import ConfigError, Host, Policy, load
 from coreward.daemon import (
     LOG,
+    REALTIME_REFUSED,
     Daemon,
     JournalFormatter,
     configure_logging,
@@ -26,6 +27,7 @@ from coreward.daemon import (
 from coreward.plan import DRIFT_LIMIT, DRIFT_WINDOW_S, Held, HeldThread
 from coreward.system import (
     CacheRead,
+    Capability,
     EventsLost,
     Irq,
     Placement,
@@ -37,6 +39,7 @@ from coreward.system import (
     Snapshot,
     Thread,
     ThreadEvent,
+    Unavailable,
     UnsafeFileError,
 )
 
@@ -59,14 +62,25 @@ class FakeSystem:  # pylint: disable=too-many-instance-attributes
         self.failures: dict[str, OSError] = {}
         self.cache_reads: list[CacheRead] = []
         self.package_cores: set[int] = set()
+        self.host_capabilities: tuple[Capability, ...] = ()
+        self.cache_unavailable: Unavailable | None = None
+
+    def capabilities(self, _host: Host) -> tuple[Capability, ...]:
+        """Return the capabilities set by the test."""
+        return self.host_capabilities
 
     def snapshot(self, host: Host, cache_read: CacheRead) -> Snapshot:
         """Return everything, with the host's shielded cores isolated, and the cache asked for."""
         self.cache_reads.append(cache_read)
+        if self.cache_unavailable is not None and cache_read is not CacheRead.NONE:
+            cache, unavailable = None, self.cache_unavailable
+        else:
+            cache, unavailable = self._cache(cache_read), None
         return Snapshot(
             tuple(self.threads.values()),
             tuple(self.irqs.values()),
-            self._cache(cache_read),
+            cache,
+            unavailable,
             isolated=host.shielded,
         )
 
@@ -365,8 +379,35 @@ def test_a_named_thread_that_cannot_be_placed_is_an_error_at_once(
     events.named(501)
     daemon.tick(events)
     assert lines(logs, logging.ERROR) == [
-        "[place-failed] cam:acq tid 501: cannot set core 2, fifo 70: Operation not permitted"
+        "[place-failed] cam:acq tid 501: cannot set core 2, fifo 70: Operation not permitted; "
+        + REALTIME_REFUSED
     ]
+
+
+def test_capabilities_are_logged_at_start_and_a_lacking_one_warns(
+    logs: pytest.LogCaptureFixture,
+) -> None:
+    system = FakeSystem()
+    system.host_capabilities = (
+        Capability("kernel", True, "real-time"),
+        Capability("cache", False, "the CPU is not Intel"),
+    )
+    started(system)
+    assert "[capability] kernel: real-time" in lines(logs)
+    assert "[capability] cache: the CPU is not Intel" in lines(logs, logging.WARNING)
+
+
+def test_a_problem_detail_is_logged_but_not_published(logs: pytest.LogCaptureFixture) -> None:
+    system = FakeSystem()
+    system.cache_unavailable = Unavailable("the CPU is not Intel", "other CPUs differ")
+    started(system)
+    assert "[cache-unavailable] cache: the CPU is not Intel; other CPUs differ" in lines(
+        logs, logging.WARNING
+    )
+    assert system.status is not None
+    published = [problem["message"] for problem in system.status["problems"]]
+    assert "the CPU is not Intel" in published
+    assert "other CPUs differ" not in json.dumps(system.status)
 
 
 def test_events_for_gone_or_unmatched_threads_change_nothing(
@@ -433,7 +474,8 @@ def test_a_failed_change_is_an_error_retried_quietly(logs: pytest.LogCaptureFixt
     assert len(errors) == 2
     assert (
         errors[0]
-        == "[place-failed] cam:acq tid 501: cannot set core 2, fifo 70: Operation not permitted"
+        == "[place-failed] cam:acq tid 501: cannot set core 2, fifo 70: Operation not permitted; "
+        + REALTIME_REFUSED
     )
     assert errors[1].startswith(f"[irq-managed] irq 205 {NIC}: the kernel manages this interrupt")
     assert system.status is not None and not system.status["held"]["irqs"]
