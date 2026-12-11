@@ -444,8 +444,6 @@ def table(run: Run) -> str:
     ]
     if "other_shielded" in run.arms[0]:
         lines += ["", *shielded_table(run)]
-    if run.arms[0].get("device") is not None:
-        lines += ["", *device_table(run)]
     return "\n".join(lines) + "\n"
 
 
@@ -484,49 +482,6 @@ def shielded_table(run: Run) -> list[str]:
             str(arm["collect"]["coreward_cpu_percent"] or ""),
             counts(arm["other_shielded"]),
             counts(arm.get("busy_core")),
-        ]
-        lines.append("| " + " | ".join(cells) + " |")
-    return lines
-
-
-DEVICE_COLUMNS: Final = (
-    "arm",
-    "routed to",
-    "device interrupts by core",
-    "handler threads CPU ms",
-    "NET_RX by core",
-    "busy % of the cores that took them",
-)
-
-
-def device_table(run: Run) -> list[str]:
-    """Return where the device's interrupts fired in each arm and what they cost those cores."""
-    plan = run.run["plan"]
-
-    def routed(arm: Report) -> str:
-        if not arm["daemon"]:
-            return "not routed (daemon stopped)"
-        cores = str(plan["irq_core"]) if arm["one_irq_core"] else plan["housekeeping"]
-        return f"cores {cores}" if "-" in cores or "," in cores else f"core {cores}"
-
-    def per_core(counts: Report) -> str:
-        return ", ".join(f"{core}: {count}" for core, count in counts.items()) or "none"
-
-    lines = [
-        f"Device: interrupts matching {', '.join(f'`{name}`' for name in plan['irq_patterns'])}",
-        "",
-        "| " + " | ".join(DEVICE_COLUMNS) + " |",
-        "|" + "---|" * len(DEVICE_COLUMNS),
-    ]
-    for arm, label in zip(run.arms, run.labels(), strict=True):
-        device = arm["device"]
-        cells = [
-            label,
-            routed(arm),
-            per_core(device["by_core"]),
-            f"{device['handlers_run_ms']:g}",
-            per_core(device["net_rx_by_core"]),
-            per_core(device["busy_percent"]),
         ]
         lines.append("| " + " | ".join(cells) + " |")
     return lines

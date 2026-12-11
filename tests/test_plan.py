@@ -389,9 +389,9 @@ def test_drift_counts_only_the_window_and_each_item_alone() -> None:
     assert counter.record("a", now=DRIFT_WINDOW_S + 0.5) == 2
 
 
-def test_readme_lists_every_code() -> None:
-    readme = (EXAMPLE.parent / "README.md").read_text(encoding="utf-8")
-    assert [code for code in Code if f"| `{code}` |" not in readme] == []
+def test_guide_lists_every_code() -> None:
+    guide = (EXAMPLE.parent / "docs/guide.md").read_text(encoding="utf-8")
+    assert [code for code in Code if f"| `{code}` |" not in guide] == []
 
 
 @pytest.mark.parametrize("level", list(Level))
