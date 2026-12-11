@@ -82,8 +82,10 @@ loop, as a spinning camera thread would; cores 1-3 ran nothing. Same machine, 20
 coreward runs only on the housekeeping cores (6-13 here), at normal priority. A mode switch
 takes 0.3 to 0.6 s. Full method, data and limits: [docs/results.md](docs/results.md).
 
-Status: in use on that host with a camera, where thread placement and interrupt routing have
-been tested end to end. Cache partitioning has run there only in the cost test above.
+Status: in use on that host with a camera. Checked there on the hardware: threads placed as
+they are named, interrupts routed and given back to the cores they had, cache ways reserved and
+every register given back, and the capability report at start
+([details](docs/results.md#checked-on-the-hardware)).
 
 ## Requirements
 
@@ -150,7 +152,9 @@ priority = 70
 **4. Install, check and start**, from a clone of this repository:
 
 ```
-sudo ./install.sh <operator group>                # the group allowed to switch modes
+sudo groupadd -f coreward                         # the group allowed to switch modes
+sudo usermod -aG coreward "$USER"                 # then log in again to switch modes
+sudo ./install.sh coreward
 sudo install -m 0644 coreward.toml /etc/coreward/coreward.toml
 coreward check                                    # validate, no root needed
 sudo systemctl enable --now coreward
@@ -162,7 +166,7 @@ typically within a millisecond of being named.
 ```
 coreward status               # the active mode and everything it placed
 coreward verify               # exit 0 if the host matches the mode
-coreward mode released        # undo everything (members of the operator group)
+coreward mode released        # undo everything (members of the coreward group)
 coreward mode acquire         # and back
 journalctl -u coreward -f     # placements, drift, warnings and errors
 ```
@@ -253,7 +257,7 @@ Core lists are written as the kernel writes them: `"3"`, `"1-5"`, `"0,6-8,13"`.
 
 | Key | Type | Required | Meaning |
 |---|---|---|---|
-| `description` | string | yes | One line on what the mode is for |
+| `description` | string | no | One line on what the mode is for, shown by `coreward check` |
 | `cache_ways` | table | no | Cache ways per shielded core, `{ <core> = <ways> }`. Omit it and the mode leaves the cache as it is |
 
 Each mode is complete on its own: nothing is inherited from other modes. A mode cannot be named
@@ -358,7 +362,7 @@ masks for every mode.
 
 | Command | What it does |
 |---|---|
-| `coreward check` | Validate the config and print each mode's cache masks. No root needed |
+| `coreward check` | Validate the config and list each mode with its description and cache masks. No root needed |
 | `coreward status` | The active mode, everything it covers with ok or FAIL (and for interrupts, the core each fires on), and current problems |
 | `coreward verify [--strict]` | Like status, but lists only what differs, and exits 5 if anything does or an error is active. `--strict` also fails on warnings |
 | `coreward mode` | Print the active mode and where it came from |
@@ -406,7 +410,7 @@ warnings and errors only.
 | `capability` | info, warning | At start, one line per capability: what the host has and how coreward uses it; a warning for one it lacks |
 | `mode` | info | A mode is being applied, with why: at start or the mode it replaces, and who requested it (the request file's owner) or the default mode |
 | `placed` | info | A thread, interrupt or cache register was set as the mode asks |
-| `released` | info | A thread or interrupt the mode no longer covers was given back |
+| `released` | info | A thread, interrupt or cache register the mode no longer covers was given back |
 | `thread-gone` | debug | A thread exited before it could be placed |
 | `drift` | warning | Something changed an item coreward set; reapplied. An error at 5 in 60 s |
 | `thread-missing` | warning | No thread matches a `required` rule |
@@ -455,8 +459,9 @@ files of its own directory, since the operator group can replace them.
 Limit the device's queues to the housekeeping cores (for a network card, `ethtool -L` in the
 host's network config), or add `managed_irq` to the `isolcpus=` boot parameter.
 
-**`cache-unavailable`.** The cache registers need root and the `msr` module: `modprobe msr`, and
-add it to `/etc/modules-load.d/` so it loads at boot.
+**`cache-unavailable`.** The message names the cause and the journal line says what to do. The
+usual one on a fresh host is the `msr` module: `modprobe msr`, and list it in
+`/etc/modules-load.d/` so it loads at boot.
 
 **`drift` turning into an error.** Something keeps changing a placement back: an older build of
 the program pinning itself, a script using `taskset` or `chrt`, or a tuning service. Stop it; to
@@ -489,10 +494,6 @@ sudo systemctl daemon-reload
 - Placement: on a 14-core Intel host, 200 short-lived threads named 10 ms apart were all placed,
   median 0.41 ms and p99 0.63 ms after naming. Renames that arrive during an audit wait for it
   (about 20 ms for 500 threads).
-- Subscribing to the kernel's process events needs no capability on Linux 6.6 and newer.
-- Network drivers often spread their interrupts over every core, isolated ones included. Route
-  them with an `irq` rule; if the kernel manages them (`irq-managed`), limit the device's queues to
-  the housekeeping cores in the host's network config instead.
 - Cache is written through Intel's L3 allocation MSRs (`IA32_L3_QOS_MASK_n` at `0xC90+n`,
   `IA32_PQR_ASSOC` at `0xC8F`), which also works on some CPUs that do not advertise CAT, plus the
   integrated GPU's mask (`0x18B0`) where there is one. It needs root and the `msr` module, and
@@ -500,8 +501,6 @@ sudo systemctl daemon-reload
   Reaching a register on another core runs code on that core, so the shared masks go through the
   lowest housekeeping core, and each core's class is read only on a mode switch. Audits take it to
   be what coreward set; a reboot, the one thing that resets it, also restarts coreward.
-- `/proc` shows kernel thread names in full on recent kernels; user thread names are cut to 15
-  bytes, which is why rules with a `unit` are limited to 15.
 
 ## Development
 

@@ -101,7 +101,9 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--force", action="store_true", help="switch even if protected threads run")
     mode.set_defaults(handler=run_mode)
     run = commands.add_parser("run", parents=[common], help="run the daemon (systemd does this)")
-    run.add_argument("--debug", action="store_true", help="also log every placement detail")
+    run.add_argument(
+        "--debug", action="store_true", help="also log threads that exit before they are placed"
+    )
     run.set_defaults(handler=run_daemon)
     return parser
 
@@ -127,7 +129,7 @@ def _mode_report(config: Config, name: str) -> Report:
     mode = config.modes[name]
     ways = config.host.cache_ways
     valid = not mode_problems(mode, config.host)
-    report: Report = {"mode": name, "ok": valid, "cache": None}
+    report: Report = {"mode": name, "description": mode.description, "ok": valid, "cache": None}
     if valid and ways and mode.cache_ways:
         report["cache"] = _layout_report(cache_layout(mode, ways), ways)
     return report
@@ -150,7 +152,8 @@ def _check_text(report: Report) -> str:
     lines = [f"{_verdict(report['ok'])}  {report['file']}"]
     lines += [f"      {problem}" for problem in report["problems"]]
     for mode in report.get("modes", []):
-        lines.append(f"{_verdict(mode['ok'])}  mode {mode['mode']}")
+        about = f": {mode['description']}" if mode["description"] else ""
+        lines.append(f"{_verdict(mode['ok'])}  mode {mode['mode']}{about}")
         if cache := mode["cache"]:
             lines.append(f"      cache: {_layout_text(cache)}")
     return "\n".join(lines)

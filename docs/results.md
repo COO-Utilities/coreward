@@ -176,6 +176,29 @@ shielded core. Both runs:
 [`overhead/`](results/i5-13500e-2026-12-10/overhead/report.md) and
 [`overhead-before-fix/`](results/i5-13500e-2026-12-10/overhead-before-fix/report.md).
 
+## Checked on the hardware
+
+Beyond timing, each of coreward's jobs was checked on the same host, with its own commands and
+the kernel's files as evidence.
+
+| What | How | Result |
+|---|---|---|
+| Threads placed as they are named | 200 short-lived threads, named 10 ms apart | All placed; median 0.41 ms and p99 0.63 ms after naming |
+| Interrupts routed away | A camera streaming over a network card whose interrupts were spread over every core | The card's interrupts on shielded cores went from about 300,000 per 5 minutes to none |
+| Interrupts given back | One of the card's interrupts moved by hand to core 7; a mode routed the card to cores 6-13; then that mode was left | Back on core 7, and firing there (`effective_affinity_list`) |
+| Cache ways reserved | A mode giving core 2 two of the 12 ways | Class 0 and the iGPU went from `0xfff` to `0x3ff`, core 2 joined class 1 (`0xc00`) |
+| Cache given back | Then `released` | All 6 way masks, the iGPU mask and the class of each of the 14 cores read exactly as before the mode |
+| Capability report | Daemon restarted | Five `capability` lines, all present: process events, `PREEMPT_RT`, cgroup v2, interrupt reporting, Intel L3 allocation with an iGPU |
+
+The registers were read with `/dev/cpu/<n>/msr` before the mode, in it and after it (2026-12-12).
+Class 1's mask already read `0xc00` before the check; coreward found it so, never wrote it, and
+left it as it was.
+
+The test suite (pytest, without root or special hardware) covers what this host cannot show: the
+cache refused when resctrl is mounted or the CPU is not Intel, each way a register read can fail
+(no `msr` module, no permission, a register the CPU lacks), and the held state surviving a
+restart through `status.json`.
+
 ## Limits
 
 - **One host, already tuned.** Isolated cores, `nohz_full` and a real-time kernel are the best

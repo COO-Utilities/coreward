@@ -97,6 +97,11 @@ def test_schema_errors(write_config: ConfigWriter, body: str, message: str) -> N
         load(write_config(body))
 
 
+def test_a_mode_needs_no_description(write_config: ConfigWriter) -> None:
+    base = BASE.replace('description = "test mode"\n', "")
+    assert load(write_config("", base=base)).modes["test"].description == ""
+
+
 def test_whole_seconds_are_accepted(write_config: ConfigWriter) -> None:
     base = BASE.replace("cache_ways = 12\n", "cache_ways = 12\naudit_interval_s = 3\n")
     assert load(write_config("", base=base)).host.audit_interval_s == 3.0
