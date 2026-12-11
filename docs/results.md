@@ -114,8 +114,8 @@ the tables and charts were drawn from.
 - **Leaving a real-time policy resets a thread's timer slack.** When coreward released the probe
   from fifo, its timer slack read 50,000 ns, the kernel's default, although the probe had set
   1 ns. This happened in every run. A thread that sets its own slack gets it back only if it sets
-  it again; the bench does that after each switch. coreward leaves this to the thread (README,
-  Modes).
+  it again; the bench does that after each switch. coreward leaves this to the thread
+  ([guide, Modes](guide.md#modes)).
 - **Interrupts on core 4 followed the probe's own wakes:** about 1,000 per second in `idle` and
   `intruder` (the timer that wakes it, or a signal from another core), close to none in `busy`.
   None came from devices, because nothing used the network during the runs.
@@ -220,26 +220,5 @@ restart through `status.json`.
 
 ## Run it yourself
 
-The host under test needs Python 3.11 or newer and coreward installed; nothing else. Adapt
-[`bench/bench.toml`](../bench/bench.toml) to the host (its comments say what to change), then:
-
-```
-sudo python3 bench/run.py --scenario intruder --performance      # about 4.5 minutes
-sudo python3 bench/overhead.py --cache-ways 12 --busy-core 5 --performance   # about 6 minutes
-```
-
-For `overhead.py`, `--cache-ways` is the number of ways in the host's L3 (0 leaves out the cache
-arms) and `--busy-core` a shielded core other than the probe's. `--irq-core 13` adds an arm that
-routes `bench.toml`'s interrupt rule to core 13 alone, and makes every arm record where those
-interrupts fired and what they cost the cores that took them. It makes no traffic of its own:
-run it while the device is in use. It refuses to start while the device fires fewer than 100
-interrupts a second (`--min-irq-rate`), since a network card fires a few with no traffic at all.
-
-`run.py` stops `coreward.service` if it is running (it must be in `released`), runs its own
-daemon with `bench.toml`, and on every exit, including Ctrl-C, switches back to `released` and
-starts the service again. Results go to `bench/results/<host>-<time>-<scenario>/`. On a machine
-with matplotlib (`pip install -e '.[bench]'`):
-
-```
-python3 bench/report.py --summary summary.svg bench/results/<folder> ...
-```
+The bench that made these measurements, how to adapt it to another host and how to run it are in
+[`bench/README.md`](../bench/README.md).
