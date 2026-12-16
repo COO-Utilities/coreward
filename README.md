@@ -116,8 +116,18 @@ Ubuntu 22.04, Debian 12 and RHEL 9 do not. Tested on Ubuntu 26.04 with Linux 7.0
 
 Check the [requirements](#requirements) first; root is needed to install.
 
-**1. Shield cores at boot.** coreward checks isolation but does not create it. Add the cores to
-the kernel command line, for example `isolcpus=2-3`, and reboot.
+**1. Shield cores at boot.** coreward checks isolation but does not create it. Pick cores other
+than 0 (`lscpu -e` lists them), add `isolcpus=2-3 nohz_full=2-3 rcu_nocbs=2-3` to the kernel
+command line and reboot:
+
+```
+# Ubuntu, Debian: append it to GRUB_CMDLINE_LINUX_DEFAULT in /etc/default/grub, then
+sudo update-grub
+# RHEL, Rocky, Fedora:
+sudo grubby --update-kernel=ALL --args="isolcpus=2-3 nohz_full=2-3 rcu_nocbs=2-3"
+# After the reboot, this prints the shielded cores:
+cat /sys/devices/system/cpu/isolated
+```
 
 **2. Name the threads to place.** Names are what coreward matches, at most 15 bytes:
 
@@ -134,8 +144,8 @@ schema_version = 1
 [host]
 name = "myhost"
 default_mode = "acquire"
-shielded = "2-3"              # isolated at boot, for example isolcpus=2-3
-housekeeping = "0-1,4-7"
+shielded = "2-3"              # the cores isolated in step 1
+housekeeping = "0-1,4-7"      # every other core (this is an 8-core host)
 
 [modes.acquire]
 description = "Camera acquisition on its own core"
@@ -168,6 +178,14 @@ coreward mode released        # undo everything (members of the coreward group)
 coreward mode acquire         # and back
 journalctl -u coreward -f     # placements, drift, warnings and errors
 ```
+
+To see it from the program's side, `ps -T -o tid,psr,cls,rtprio,comm -p <pid>` should show the
+thread on core (`PSR`) 2, class `FF`, priority 70. If it does not, see
+[Troubleshooting](docs/guide.md#troubleshooting).
+
+**Next:** after editing the config, re-install it and run `coreward mode acquire` to reload.
+Routing interrupts, reserving cache, adding modes and other everyday tasks are in the
+[guide's common tasks](docs/guide.md#common-tasks).
 
 ## Why
 

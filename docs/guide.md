@@ -5,7 +5,8 @@ log line means, and what to do about it. The [README](../README.md) has the over
 requirements and quickstart; [`src/coreward/README.md`](../src/coreward/README.md) explains how
 the code does it.
 
-**Contents:** [Terms](#terms) · [Config](#config) · [Modes](#modes) · [Commands](#commands) ·
+**Contents:** [Terms](#terms) · [Common tasks](#common-tasks) · [Config](#config) ·
+[Modes](#modes) · [Commands](#commands) ·
 [Errors and warnings](#errors-and-warnings) · [Troubleshooting](#troubleshooting) ·
 [Install](#install)
 
@@ -21,6 +22,73 @@ the code does it.
 | Rule | One entry of a mode: a thread rule matches threads by name, an interrupt rule matches interrupts |
 | Drift | Something other than coreward changed a placement; coreward puts it back and warns |
 | Operator group | The Unix group whose members may switch modes, chosen at install |
+
+## Common tasks
+
+Short recipes for everyday use, assuming the [Quickstart](../README.md#quickstart) is done.
+Snippets go inside a mode; replace `acquire` with your mode's name.
+
+**Change the config.** Edit your copy, then validate, install and reload. The old mode stays
+in effect if the new config is invalid.
+
+```
+coreward check --config coreward.toml
+sudo install -m 0644 coreward.toml /etc/coreward/coreward.toml
+coreward mode acquire          # a request reloads the config
+```
+
+**Place another thread.** Name it in the program, then add a rule with its own shielded core:
+
+```toml
+[[modes.acquire.thread]]
+name = "ctl:loop"
+cpu = 3
+policy = "fifo"
+priority = 60
+required = true                # warn while it is not running
+```
+
+Match a family of threads with a pattern (`name = "cam:*"`), or only one service's threads with
+`unit = "camera.service"`.
+
+**Keep a device's interrupts off the shielded cores.** Find its handler name in the last column
+of `/proc/interrupts`, give it an alias, and route it:
+
+```toml
+[host.interrupts]
+camera_nic = "mlx5_comp*@pci:0000:02:00.1"
+
+[[modes.acquire.irq]]
+name = "camera_nic"
+cpus = "4-7"                   # housekeeping cores; one core, for example "7", keeps it fixed
+```
+
+**Reserve L3 cache for a shielded core** (Intel only). Set the host's way count from the CPU
+data sheet, then give ways per core; `coreward check` prints the resulting masks.
+
+```toml
+[host]
+cache_ways = 12
+
+[modes.acquire]
+cache_ways = { 2 = 3 }         # core 2 gets 3 ways to itself
+```
+
+**Add a second way to run the host.** Define another `[modes.<name>]` with its own rules (nothing
+is inherited) and switch with `coreward mode <name>`. Make one the boot default with
+`default_mode`; use `released` there until the modes are tested on the hardware.
+
+**Work by hand for a while** (`taskset`, `chrt`, a test). Run `coreward mode released`, which
+gives everything back and stops coreward reverting your changes. Switch back when done.
+
+**Check from a script or monitoring.** `coreward verify` exits 0 when the host matches the
+mode and 5 when it does not; add `--strict` to also fail on warnings, and `--json` for a
+machine-readable report. `/run/coreward/status.json` holds the same state.
+
+**Upgrade.** From the new checkout, `sudo ./install.sh coreward` then
+`sudo systemctl restart coreward`. The restarted daemon resumes the requested mode.
+
+**Remove.** See [Install](#install).
 
 ## Config
 
